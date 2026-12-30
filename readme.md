@@ -126,7 +126,8 @@ make test-integration  # every test, against that Litmus
 make down              # stop it and delete its data
 ```
 
-Set `LITMUS_VERSION` to try another release, such as `LITMUS_VERSION=latest make up`.
+Set `LITMUS_VERSION` to try another release, or `ci` for the development version:
+`LITMUS_VERSION=ci make up`.
 
 Tests come in three layers, from fastest to closest to reality:
 

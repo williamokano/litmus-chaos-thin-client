@@ -36,9 +36,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        litmus: ["3.33.0", latest]
-    # "latest" is an early warning: it must not block pull requests.
-    continue-on-error: ${{ matrix.litmus == 'latest' && github.event_name != 'schedule' }}
+        litmus: ["3.33.0", ci]
+    # "ci" is what Litmus builds from master ("latest" is from 2021). It is an early
+    # warning, so it must not block pull requests.
+    continue-on-error: ${{ matrix.litmus == 'ci' && github.event_name != 'schedule' }}
     env:
       LITMUS_VERSION: ${{ matrix.litmus }}
     steps:
