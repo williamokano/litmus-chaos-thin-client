@@ -22,6 +22,11 @@ const (
 		"platformName":"Others","infraScope":"cluster","infraNamespace":"litmus","serviceAccount":"litmus","isInfraConfirmed":true,
 		"isActive":true,"version":"3.33.0","noOfExperiments":null,"noOfExperimentRuns":2,
 		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
+	probeJSON = `{"projectID":"p1","name":"probe","description":"","tags":[],"type":"httpProbe","referencedBy":null,
+		"kubernetesHTTPProperties":{"probeTimeout":"2s","interval":"1s","attempt":3,"retry":null,"probePollingInterval":null,"stopOnFailure":true,
+		"url":"http://x","insecureSkipVerify":null,"method":{"get":{"criteria":"==","responseCode":"200"},"post":null}},
+		"kubernetesCMDProperties":null,"promProperties":null,"k8sProperties":null,
+		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
 	done = `{"message":"successful"}`
 )
 
@@ -33,6 +38,12 @@ var (
 	environment = Environment{
 		Audit:     Audit{CreatedAt: created.CreatedAt, CreatedBy: UserRef{Username: "admin"}},
 		ProjectID: "p1", ID: "e1", Name: "env", Description: "d", Tags: []string{"a"}, Type: EnvironmentTypeProd,
+	}
+	probe = Probe{
+		Audit: environment.Audit, ProjectID: "p1", Type: ProbeTypeHTTP, ProbeSpec: ProbeSpec{Name: "probe", Tags: []string{}, HTTP: &HTTPProbe{
+			ProbeSettings: ProbeSettings{Timeout: "2s", Interval: "1s", Attempts: 3, StopOnFailure: true},
+			URL:           "http://x", Method: HTTPMethod{Get: &HTTPGet{Criteria: "==", ResponseCode: "200"}},
+		}},
 	}
 	infrastructure = Infrastructure{
 		Audit: environment.Audit, ProjectID: "p1", EnvironmentID: "e1", ID: "i1", Name: "infra", Tags: []string{},
@@ -270,6 +281,46 @@ var contracts = map[string]contract{
 		func(ctx context.Context, c *Client) (any, error) { return c.ServerVersion(ctx) },
 		[]string{`{"data":{"getServerVersion":{"value":"3.33.0"}}}`}, []string{`getServerVersion null`}, "3.33.0",
 	},
+
+	"CreateProbe": {
+		func(ctx context.Context, c *Client) (any, error) { return c.CreateProbe(ctx, "p1", probe.ProbeSpec) },
+		[]string{`{"data":{"addProbe":` + probeJSON + `}}`},
+		[]string{`addProbe {"projectID":"p1","request":{"name":"probe","description":"","tags":[],"kubernetesHTTPProperties":{"probeTimeout":"2s",` +
+			`"interval":"1s","attempt":3,"stopOnFailure":true,"url":"http://x","method":{"get":{"criteria":"==","responseCode":"200"}},` +
+			`"insecureSkipVerify":false},"type":"httpProbe","infrastructureType":"Kubernetes"}}`},
+		&probe,
+	},
+	"GetProbe": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetProbe(ctx, "p1", "probe") },
+		[]string{`{"data":{"getProbe":` + probeJSON + `}}`}, []string{`getProbe {"probeName":"probe","projectID":"p1"}`}, &probe,
+	},
+	"ListProbes": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.ListProbes(ctx, "p1", ListProbesRequest{Names: []string{"probe"}, NamePattern: "^p", Types: []ProbeType{ProbeTypeHTTP}})
+		},
+		[]string{`{"data":{"listProbes":[` + probeJSON + `]}}`},
+		[]string{`listProbes {"filter":{"name":"^p","type":["httpProbe"]},"names":["probe"],"projectID":"p1"}`}, []Probe{probe},
+	},
+	"UpdateProbe": {
+		action(func(ctx context.Context, c *Client) error {
+			return c.UpdateProbe(ctx, "p1", ProbeSpec{Name: "probe", Command: &CommandProbe{Command: "ls"}})
+		}),
+		[]string{`{"data":{"updateProbe":"ok"}}`},
+		[]string{`updateProbe {"projectID":"p1","request":{"name":"probe","description":"","kubernetesCMDProperties":{"probeTimeout":"","interval":"",` +
+			`"stopOnFailure":false,"command":"ls","comparator":{"type":"","criteria":"","value":""}},"type":"cmdProbe","infrastructureType":"Kubernetes"}}`},
+		nil,
+	},
+	"DeleteProbe": {
+		action(func(ctx context.Context, c *Client) error { return c.DeleteProbe(ctx, "p1", "probe") }),
+		[]string{`{"data":{"deleteProbe":true}}`}, []string{`deleteProbe {"probeName":"probe","projectID":"p1"}`}, nil,
+	},
+	"GetProbeManifest": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.GetProbeManifest(ctx, "p1", "probe", ProbeModeEdge)
+		},
+		[]string{`{"data":{"getProbeYAML":"{}"}}`},
+		[]string{`getProbeYAML {"projectID":"p1","request":{"mode":"Edge","probeName":"probe"}}`}, "{}",
+	},
 }
 
 func (r request) summary(t *testing.T) string {
@@ -381,6 +432,15 @@ func TestMissingArguments(t *testing.T) {
 	fails("ListInfrastructures", second(client.ListInfrastructures(ctx, "", ListInfrastructuresRequest{})))
 	fails("GetInfrastructureManifest", second(client.GetInfrastructureManifest(ctx, "p", "")))
 	fails("DeleteInfrastructure", client.DeleteInfrastructure(ctx, "p", ""))
+	fails("CreateProbe without project", second(client.CreateProbe(ctx, "", probe.ProbeSpec)))
+	fails("CreateProbe without name", second(client.CreateProbe(ctx, "p", ProbeSpec{HTTP: &HTTPProbe{}})))
+	fails("CreateProbe without type", second(client.CreateProbe(ctx, "p", ProbeSpec{Name: "n"})))
+	fails("UpdateProbe without project", client.UpdateProbe(ctx, "", probe.ProbeSpec))
+	fails("UpdateProbe with two types", client.UpdateProbe(ctx, "p", ProbeSpec{Name: "n", HTTP: &HTTPProbe{}, Command: &CommandProbe{}}))
+	fails("GetProbe", second(client.GetProbe(ctx, "p", "")))
+	fails("ListProbes", second(client.ListProbes(ctx, "", ListProbesRequest{})))
+	fails("DeleteProbe", client.DeleteProbe(ctx, "p", ""))
+	fails("GetProbeManifest", second(client.GetProbeManifest(ctx, "p", "n", "")))
 
 	if len(fake.all) != 0 {
 		t.Errorf("requests were sent: %+v", fake.all)

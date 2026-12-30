@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -404,6 +405,79 @@ func TestIntegrationInfrastructures(t *testing.T) {
 	}
 }
 
+func TestIntegrationProbes(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+
+	settings := ProbeSettings{Timeout: "2s", Interval: "1s", Attempts: 3, Retries: 2, PollingInterval: "1s", EvaluationTimeout: "9s", StopOnFailure: true}
+	delayed := settings
+	delayed.InitialDelay = "4s"
+	comparator := Comparator{Type: "int", Criteria: ">=", Value: "1"}
+	specs := map[ProbeType]ProbeSpec{
+		ProbeTypeHTTP: {Name: "http", Description: "d", Tags: []string{"a"}, HTTP: &HTTPProbe{
+			ProbeSettings: delayed, URL: "http://x", InsecureSkipVerify: true, Method: HTTPMethod{Get: &HTTPGet{Criteria: "==", ResponseCode: "200"}},
+		}},
+		ProbeTypeCommand:    {Name: "command", Command: &CommandProbe{ProbeSettings: delayed, Command: "ls", Comparator: comparator, Source: `{"image":"busybox"}`}},
+		ProbeTypePrometheus: {Name: "prometheus", Prometheus: &PrometheusProbe{ProbeSettings: delayed, Endpoint: "http://p", Query: "up", QueryPath: "/q", Comparator: comparator}},
+		ProbeTypeKubernetes: {Name: "kubernetes", Kubernetes: &KubernetesProbe{
+			ProbeSettings: settings, Group: "apps", Version: "v1", Resource: "deployments", Namespace: "n", ResourceNames: "r",
+			FieldSelector: "f=1", LabelSelector: "l=1", Operation: "present",
+		}},
+	}
+	for kind, spec := range specs {
+		_, err := c.CreateProbe(t.Context(), project.ID, spec)
+		must(t, err)
+		probe, err := c.GetProbe(t.Context(), project.ID, spec.Name)
+		must(t, err)
+		if probe.Type != kind || probe.CreatedAt.IsZero() || !reflect.DeepEqual(probe.ProbeSpec, spec) {
+			t.Errorf("probe = %+v, want %+v", probe, spec)
+		}
+		manifest, err := c.GetProbeManifest(t.Context(), project.ID, spec.Name, ProbeModeContinuous)
+		must(t, err)
+		if !strings.Contains(manifest, string(kind)) || !strings.Contains(manifest, "Continuous") {
+			t.Errorf("manifest = %s", manifest)
+		}
+	}
+	if _, err := c.CreateProbe(t.Context(), project.ID, specs[ProbeTypeHTTP]); err == nil {
+		t.Error("a duplicate probe was created")
+	}
+
+	for name, test := range map[string]struct {
+		request ListProbesRequest
+		length  int
+	}{
+		"all":     {ListProbesRequest{}, 4},
+		"names":   {ListProbesRequest{Names: []string{"http", "command", "missing"}}, 2},
+		"pattern": {ListProbesRequest{NamePattern: "^k"}, 1},
+		"types":   {ListProbesRequest{Types: []ProbeType{ProbeTypeHTTP, ProbeTypePrometheus}}, 2},
+	} {
+		probes, err := c.ListProbes(t.Context(), project.ID, test.request)
+		must(t, err)
+		if len(probes) != test.length {
+			t.Errorf("%s: probes = %+v", name, probes)
+		}
+	}
+
+	replacement := ProbeSpec{Name: "http", HTTP: &HTTPProbe{URL: "http://y", Method: HTTPMethod{Get: &HTTPGet{}}}}
+	must(t, c.UpdateProbe(t.Context(), project.ID, replacement))
+	probe, err := c.GetProbe(t.Context(), project.ID, "http")
+	must(t, err)
+	if !reflect.DeepEqual(probe.ProbeSpec, replacement) {
+		t.Errorf("updated probe = %+v", probe)
+	}
+
+	must(t, c.DeleteProbe(t.Context(), project.ID, "http"))
+	_, err = c.GetProbe(t.Context(), project.ID, "http")
+	for name, err := range map[string]error{
+		"get": err, "update": c.UpdateProbe(t.Context(), project.ID, replacement), "delete": c.DeleteProbe(t.Context(), project.ID, "http"),
+	} {
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s a deleted probe: got %v", name, err)
+		}
+	}
+}
+
 // A failure here means that Litmus changed: update the readme and the docs.
 func TestIntegrationDocumentedQuirks(t *testing.T) {
 	c := admin(t)
@@ -422,6 +496,18 @@ func TestIntegrationDocumentedQuirks(t *testing.T) {
 
 	if err := c.UpdateEnvironment(t.Context(), first.ID, UpdateEnvironmentRequest{ID: "missing", Name: new("x")}); err != nil {
 		t.Errorf("updating a missing environment fails: %v", err)
+	}
+
+	delayed := ProbeSettings{InitialDelay: "1s"}
+	created, err := c.CreateProbe(t.Context(), first.ID, ProbeSpec{Name: "a", Kubernetes: &KubernetesProbe{ProbeSettings: delayed}})
+	must(t, err)
+	if created.Kubernetes.InitialDelay != "" {
+		t.Error("Kubernetes probes keep their initial delay")
+	}
+	created, err = c.CreateProbe(t.Context(), first.ID, ProbeSpec{Name: "b", HTTP: &HTTPProbe{Method: HTTPMethod{Post: &HTTPPost{Body: "x"}}}})
+	must(t, err)
+	if created.HTTP.Method.Post.Body != "" {
+		t.Error("HTTP probes return the body of POST requests")
 	}
 
 	must(t, c.DeleteProject(t.Context(), first.ID))
