@@ -27,6 +27,14 @@ const (
 		"url":"http://x","insecureSkipVerify":null,"method":{"get":{"criteria":"==","responseCode":"200"},"post":null}},
 		"kubernetesCMDProperties":null,"promProperties":null,"k8sProperties":null,
 		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
+	experimentJSON = `{"projectID":"p1","experimentID":"x1","name":"exp","description":"d","tags":["a"],"cronSyntax":"0 0 * * *",
+		"experimentManifest":"{}","isRemoved":false,"weightages":[{"faultName":"f","weightage":10}],
+		"infra":{"infraID":"i1","name":"infra","environmentID":"e1","isActive":true},
+		"recentExperimentRunDetails":[{"experimentRunID":"r1","phase":"Completed","resiliencyScore":50.5,"runSequence":2}],
+		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
+	runJSON = `{"projectID":"p1","experimentID":"x1","experimentName":"exp","experimentRunID":"r1","notifyID":"n1","phase":"Completed",
+		"resiliencyScore":50.5,"runSequence":2,"experimentManifest":"{}","executionData":"{}","totalFaults":15,"faultsPassed":1,"faultsFailed":2,
+		"faultsAwaited":3,"faultsStopped":4,"faultsNa":5,"weightages":[],"infra":{"infraID":"i1","name":"infra","environmentID":"e1","isActive":true}}`
 	done = `{"message":"successful"}`
 )
 
@@ -45,6 +53,18 @@ var (
 			URL:           "http://x", Method: HTTPMethod{Get: &HTTPGet{Criteria: "==", ResponseCode: "200"}},
 		}},
 	}
+	infrastructureRef = InfrastructureRef{ID: "i1", Name: "infra", EnvironmentID: "e1", IsActive: true}
+	runSummary        = ExperimentRunSummary{ID: "r1", Phase: RunPhaseCompleted, ResiliencyScore: 50.5, Sequence: 2}
+	experimentRun     = ExperimentRun{
+		ExperimentRunSummary: runSummary, ProjectID: "p1", ExperimentID: "x1", ExperimentName: "exp", NotifyID: "n1",
+		Infrastructure: infrastructureRef, Weights: []FaultWeight{}, Manifest: "{}", ExecutionData: "{}",
+		TotalFaults: 15, FaultsPassed: 1, FaultsFailed: 2, FaultsAwaited: 3, FaultsStopped: 4, FaultsNA: 5,
+	}
+	experiment = Experiment{
+		Audit: environment.Audit, ProjectID: "p1", ID: "x1", Name: "exp", Description: "d", Tags: []string{"a"}, Schedule: "0 0 * * *",
+		Manifest: "{}", Weights: []FaultWeight{{Fault: "f", Weight: 10}}, Infrastructure: infrastructureRef, RecentRuns: []ExperimentRunSummary{runSummary},
+	}
+	experimentSpec = ExperimentSpec{InfrastructureID: "i1", Manifest: `{"metadata":{"name":"exp"}}`}
 	infrastructure = Infrastructure{
 		Audit: environment.Audit, ProjectID: "p1", EnvironmentID: "e1", ID: "i1", Name: "infra", Tags: []string{},
 		PlatformName: "Others", Scope: InfrastructureScopeCluster, Namespace: "litmus", ServiceAccount: "litmus",
@@ -321,6 +341,93 @@ var contracts = map[string]contract{
 		[]string{`{"data":{"getProbeYAML":"{}"}}`},
 		[]string{`getProbeYAML {"projectID":"p1","request":{"mode":"Edge","probeName":"probe"}}`}, "{}",
 	},
+
+	"CreateExperiment": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.CreateExperiment(ctx, "p1", experimentSpec)
+		},
+		[]string{`{"data":{"createChaosExperiment":{"experimentID":"x1"}}}`},
+		[]string{`createChaosExperiment {"projectID":"p1","request":{"infraID":"i1","experimentName":"exp","experimentDescription":"",` +
+			`"experimentManifest":"{\"metadata\":{\"name\":\"exp\"}}","cronSyntax":"","weightages":[],"isCustomExperiment":true}}`},
+		"x1",
+	},
+	"UpdateExperiment": {
+		action(func(ctx context.Context, c *Client) error {
+			return c.UpdateExperiment(ctx, "p1", "x1", ExperimentSpec{
+				InfrastructureID: "i1", Description: "d", Tags: []string{"a"}, Manifest: experimentSpec.Manifest,
+			})
+		}),
+		[]string{`{"data":{"updateChaosExperiment":{"experimentID":"x1"}}}`},
+		[]string{`updateChaosExperiment {"projectID":"p1","request":{"experimentID":"x1","infraID":"i1","experimentName":"exp","experimentDescription":"d",` +
+			`"tags":["a"],"experimentManifest":"{\"metadata\":{\"name\":\"exp\"}}","cronSyntax":"","weightages":[],"isCustomExperiment":true}}`},
+		nil,
+	},
+	"GetExperiment": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetExperiment(ctx, "p1", "x1") },
+		[]string{`{"data":{"getExperiment":{"experimentDetails":` + experimentJSON + `}}}`},
+		[]string{`getExperiment {"experimentID":"x1","projectID":"p1"}`}, &experiment,
+	},
+	"ListExperiments": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.ListExperiments(ctx, "p1", ListExperimentsRequest{
+				IDs: []string{"x1"}, Pagination: &Pagination{Limit: 1},
+				Filter: &ExperimentFilter{Name: "e", InfrastructureID: "i1", InfrastructureActive: new(false), ScheduleType: ScheduleTypeCron},
+			})
+		},
+		[]string{`{"data":{"listExperiment":{"totalNoOfExperiments":3,"experiments":[` + experimentJSON + `]}}}`},
+		[]string{`listExperiment {"projectID":"p1","request":{"experimentIDs":["x1"],"pagination":{"page":0,"limit":1},` +
+			`"filter":{"experimentName":"e","infraID":"i1","infraActive":false,"scheduleType":"CRON"}}}`},
+		&ExperimentList{Experiments: []Experiment{experiment}, Total: 3},
+	},
+	"RunExperiment": {
+		func(ctx context.Context, c *Client) (any, error) { return c.RunExperiment(ctx, "p1", "x1") },
+		[]string{`{"data":{"runChaosExperiment":{"notifyID":"n1"}}}`}, []string{`runChaosExperiment {"experimentID":"x1","projectID":"p1"}`}, "n1",
+	},
+	"SetExperimentScheduleEnabled": {
+		action(func(ctx context.Context, c *Client) error {
+			return c.SetExperimentScheduleEnabled(ctx, "p1", "x1", false)
+		}),
+		[]string{`{"data":{"getExperiment":{"experimentDetails":` + experimentJSON + `}}}`, `{"data":{"updateCronExperimentState":true}}`},
+		[]string{`getExperiment {"experimentID":"x1","projectID":"p1"}`, `updateCronExperimentState {"disable":true,"experimentID":"x1","projectID":"p1"}`}, nil,
+	},
+	"DeleteExperiment": {
+		action(func(ctx context.Context, c *Client) error { return c.DeleteExperiment(ctx, "p1", "x1") }),
+		[]string{`{"data":{"deleteChaosExperiment":true}}`}, []string{`deleteChaosExperiment {"experimentID":"x1","projectID":"p1"}`}, nil,
+	},
+	"GetExperimentRun": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetExperimentRun(ctx, "p1", "r1") },
+		[]string{`{"data":{"getExperimentRun":` + runJSON + `}}`}, []string{`getExperimentRun {"projectID":"p1","runID":"r1"}`}, &experimentRun,
+	},
+	"FindExperimentRunByNotifyID": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.FindExperimentRunByNotifyID(ctx, "p1", "n1")
+		},
+		[]string{`{"data":{"getExperimentRun":` + runJSON + `}}`}, []string{`getExperimentRun {"notifyID":"n1","projectID":"p1"}`}, &experimentRun,
+	},
+	"ListExperimentRuns": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.ListExperimentRuns(ctx, "p1", ListExperimentRunsRequest{
+				IDs: []string{"r1"}, ExperimentIDs: []string{"x1"},
+				Filter: &ExperimentRunFilter{ExperimentName: "e", InfrastructureID: "i1", Phases: []RunPhase{RunPhaseError}},
+			})
+		},
+		[]string{`{"data":{"listExperimentRun":{"totalNoOfExperimentRuns":3,"experimentRuns":[` + runJSON + `]}}}`},
+		[]string{`listExperimentRun {"projectID":"p1","request":{"experimentRunIDs":["r1"],"experimentIDs":["x1"],` +
+			`"filter":{"experimentName":"e","infraID":"i1","experimentRunStatus":["Error"]}}}`},
+		&ExperimentRunList{Runs: []ExperimentRun{experimentRun}, Total: 3},
+	},
+	"StopExperimentRun": {
+		action(func(ctx context.Context, c *Client) error { return c.StopExperimentRun(ctx, "p1", "x1", "r1") }),
+		[]string{`{"data":{"stopExperimentRuns":true}}`}, []string{`stopExperimentRuns {"experimentID":"x1","projectID":"p1","runID":"r1"}`}, nil,
+	},
+	"StopExperimentRuns": {
+		action(func(ctx context.Context, c *Client) error { return c.StopExperimentRuns(ctx, "p1", "x1") }),
+		[]string{`{"data":{"stopExperimentRuns":true}}`}, []string{`stopExperimentRuns {"experimentID":"x1","projectID":"p1"}`}, nil,
+	},
+	"DeleteExperimentRun": {
+		action(func(ctx context.Context, c *Client) error { return c.DeleteExperimentRun(ctx, "p1", "x1", "r1") }),
+		[]string{`{"data":{"deleteChaosExperiment":true}}`}, []string{`deleteChaosExperiment {"experimentID":"x1","projectID":"p1","runID":"r1"}`}, nil,
+	},
 }
 
 func (r request) summary(t *testing.T) string {
@@ -441,6 +548,20 @@ func TestMissingArguments(t *testing.T) {
 	fails("ListProbes", second(client.ListProbes(ctx, "", ListProbesRequest{})))
 	fails("DeleteProbe", client.DeleteProbe(ctx, "p", ""))
 	fails("GetProbeManifest", second(client.GetProbeManifest(ctx, "p", "n", "")))
+	fails("CreateExperiment", second(client.CreateExperiment(ctx, "p", ExperimentSpec{InfrastructureID: "i"})))
+	fails("CreateExperiment without name", second(client.CreateExperiment(ctx, "p", ExperimentSpec{InfrastructureID: "i", Manifest: "{}"})))
+	fails("UpdateExperiment", client.UpdateExperiment(ctx, "p", "", experimentSpec))
+	fails("GetExperiment", second(client.GetExperiment(ctx, "p", "")))
+	fails("ListExperiments", second(client.ListExperiments(ctx, "", ListExperimentsRequest{})))
+	fails("RunExperiment", second(client.RunExperiment(ctx, "p", "")))
+	fails("SetExperimentScheduleEnabled", client.SetExperimentScheduleEnabled(ctx, "p", "", true))
+	fails("DeleteExperiment", client.DeleteExperiment(ctx, "p", ""))
+	fails("GetExperimentRun", second(client.GetExperimentRun(ctx, "p", "")))
+	fails("FindExperimentRunByNotifyID", second(client.FindExperimentRunByNotifyID(ctx, "p", "")))
+	fails("ListExperimentRuns", second(client.ListExperimentRuns(ctx, "", ListExperimentRunsRequest{})))
+	fails("StopExperimentRun", client.StopExperimentRun(ctx, "p", "x", ""))
+	fails("StopExperimentRuns", client.StopExperimentRuns(ctx, "p", ""))
+	fails("DeleteExperimentRun", client.DeleteExperimentRun(ctx, "p", "x", ""))
 
 	if len(fake.all) != 0 {
 		t.Errorf("requests were sent: %+v", fake.all)

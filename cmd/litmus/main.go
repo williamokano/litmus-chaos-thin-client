@@ -33,6 +33,7 @@ type options struct {
 	username, name, description, kind          string
 	scope, namespace, serviceAccount           string
 	mode, file                                 string
+	experimentID, runID, notifyID              string
 	tags                                       stringList
 	set                                        map[string]bool
 }
@@ -58,6 +59,16 @@ func readProbe(file string) (litmus.ProbeSpec, error) {
 		return litmus.ProbeSpec{}, fmt.Errorf("read probe from %s: %w", file, err)
 	}
 	return probe.ProbeSpec, nil
+}
+
+func saveExperiment(o options, save func(litmus.ExperimentSpec) error) error {
+	manifest, err := os.ReadFile(o.file)
+	if err != nil {
+		return err
+	}
+	return save(litmus.ExperimentSpec{
+		InfrastructureID: o.infrastructureID, Description: o.description, Tags: o.tags, Manifest: string(manifest),
+	})
 }
 
 type command func(context.Context, *litmus.Client, options) (any, error)
@@ -162,6 +173,61 @@ var commands = map[string]command{
 	"delete-probe": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return nil, c.DeleteProbe(ctx, o.projectID, o.name)
 	},
+	"list-experiments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListExperiments(ctx, o.projectID, litmus.ListExperimentsRequest{Filter: &litmus.ExperimentFilter{
+			Name: o.name, InfrastructureID: o.infrastructureID, ScheduleType: litmus.ScheduleType(o.kind),
+		}})
+	},
+	"get-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetExperiment(ctx, o.projectID, o.experimentID)
+	},
+	"create-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		var id string
+		err := saveExperiment(o, func(spec litmus.ExperimentSpec) (err error) {
+			id, err = c.CreateExperiment(ctx, o.projectID, spec)
+			return err
+		})
+		return id, err
+	},
+	"update-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, saveExperiment(o, func(spec litmus.ExperimentSpec) error {
+			return c.UpdateExperiment(ctx, o.projectID, o.experimentID, spec)
+		})
+	},
+	"run-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.RunExperiment(ctx, o.projectID, o.experimentID)
+	},
+	"pause-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.SetExperimentScheduleEnabled(ctx, o.projectID, o.experimentID, false)
+	},
+	"resume-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.SetExperimentScheduleEnabled(ctx, o.projectID, o.experimentID, true)
+	},
+	"delete-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteExperiment(ctx, o.projectID, o.experimentID)
+	},
+	"list-experiment-runs": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		request := litmus.ListExperimentRunsRequest{Filter: &litmus.ExperimentRunFilter{ExperimentName: o.name, InfrastructureID: o.infrastructureID}}
+		if o.experimentID != "" {
+			request.ExperimentIDs = []string{o.experimentID}
+		}
+		return c.ListExperimentRuns(ctx, o.projectID, request)
+	},
+	"get-experiment-run": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		if o.notifyID != "" {
+			return c.FindExperimentRunByNotifyID(ctx, o.projectID, o.notifyID)
+		}
+		return c.GetExperimentRun(ctx, o.projectID, o.runID)
+	},
+	"stop-experiment-run": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.StopExperimentRun(ctx, o.projectID, o.experimentID, o.runID)
+	},
+	"stop-experiment-runs": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.StopExperimentRuns(ctx, o.projectID, o.experimentID)
+	},
+	"delete-experiment-run": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteExperimentRun(ctx, o.projectID, o.experimentID, o.runID)
+	},
 	"server-version": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
 		return c.ServerVersion(ctx)
 	},
@@ -201,9 +267,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.username, "username", "", "username to find")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")
 	flags.StringVar(&o.description, "description", "", "description to set or filter by")
-	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD) or probe type (httpProbe, cmdProbe, promProbe or k8sProbe)")
+	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD), probe type (httpProbe, cmdProbe, promProbe or k8sProbe) or schedule type (CRON or NON_CRON)")
+	flags.StringVar(&o.experimentID, "experiment-id", "", "experiment ID")
+	flags.StringVar(&o.runID, "run-id", "", "experiment run ID")
+	flags.StringVar(&o.notifyID, "notify-id", "", "notify ID, as printed by run-experiment")
 	flags.StringVar(&o.mode, "mode", "", "probe mode: SOT, EOT, Edge, Continuous or OnChaos")
-	flags.StringVar(&o.file, "file", "", "JSON file with a probe, as printed by get-probe")
+	flags.StringVar(&o.file, "file", "", "JSON file with a probe, as printed by get-probe, or with the manifest of an experiment")
 	flags.StringVar(&o.scope, "scope", "", "infrastructure scope: cluster or namespace")
 	flags.StringVar(&o.namespace, "namespace", "", "namespace to install the agent in")
 	flags.StringVar(&o.serviceAccount, "service-account", "", "service account of the agent")

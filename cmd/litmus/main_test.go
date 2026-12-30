@@ -44,7 +44,11 @@ func TestCommands(t *testing.T) {
 		environment    = `{"data":{"getEnvironment":{},"createEnvironment":{},"listEnvironments":{},"updateEnvironment":"","deleteEnvironment":""}}`
 		infrastructure = `{"data":{"listInfras":{"infras":[{}]},"registerInfra":{},"getInfraManifest":"---","deleteInfra":"","getServerVersion":{"value":"3"}}}`
 		probe          = `{"data":{"listProbes":[{}],"getProbe":{},"getProbeYAML":"{}","addProbe":{},"updateProbe":"","deleteProbe":true}}`
+		experiment     = `{"data":{"listExperiment":{},"getExperiment":{"experimentDetails":{"cronSyntax":"* * * * *"}},"createChaosExperiment":{"experimentID":"x"},` +
+			`"updateChaosExperiment":{},"runChaosExperiment":{"notifyID":"n"},"updateCronExperimentState":true,"deleteChaosExperiment":true,` +
+			`"listExperimentRun":{},"getExperimentRun":{},"stopExperimentRuns":true}}`
 	)
+	manifestFile := write(t, `{"metadata":{"name":"exp"}}`)
 	probeFile := write(t, `{"name":"n","type":"cmdProbe","createdAt":1,"kubernetesCMDProperties":{"command":"ls"}}`)
 	for name, test := range map[string]struct {
 		response string
@@ -88,6 +92,20 @@ func TestCommands(t *testing.T) {
 		"create-probe":       {probe, []string{"-project-id", "p", "-file", probeFile}, `"command":"ls"`, false},
 		"update-probe":       {probe, []string{"-project-id", "p", "-file", probeFile}, `"command":"ls"`, true},
 		"delete-probe":       {probe, []string{"-project-id", "p", "-name", "n"}, "deleteProbe", true},
+
+		"list-experiments":      {experiment, []string{"-project-id", "p", "-type", "CRON"}, `"filter":{"scheduleType":"CRON"}`, false},
+		"get-experiment":        {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"experimentID":"x"`, false},
+		"create-experiment":     {experiment, []string{"-project-id", "p", "-infrastructure-id", "i", "-file", manifestFile}, `"experimentName":"exp"`, false},
+		"update-experiment":     {experiment, []string{"-project-id", "p", "-experiment-id", "x", "-infrastructure-id", "i", "-file", manifestFile}, `"experimentID":"x"`, true},
+		"run-experiment":        {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, "runChaosExperiment", false},
+		"pause-experiment":      {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"disable":true`, true},
+		"resume-experiment":     {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"disable":false`, true},
+		"delete-experiment":     {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `{"experimentID":"x","projectID":"p"}`, true},
+		"list-experiment-runs":  {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"experimentIDs":["x"]`, false},
+		"get-experiment-run":    {experiment, []string{"-project-id", "p", "-run-id", "r"}, `"runID":"r"`, false},
+		"stop-experiment-run":   {experiment, []string{"-project-id", "p", "-experiment-id", "x", "-run-id", "r"}, `"runID":"r"`, true},
+		"stop-experiment-runs":  {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, "stopExperimentRuns", true},
+		"delete-experiment-run": {experiment, []string{"-project-id", "p", "-experiment-id", "x", "-run-id", "r"}, `"runID":"r"`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			output, request, err := execute(t, test.response, append([]string{name}, test.args...)...)
@@ -124,6 +142,13 @@ func TestTextIsPrintedRaw(t *testing.T) {
 	}
 }
 
+func TestGetExperimentRunByNotifyID(t *testing.T) {
+	_, request, err := execute(t, `{"data":{"getExperimentRun":{}}}`, "get-experiment-run", "-project-id", "p", "-notify-id", "n")
+	if err != nil || !strings.Contains(request, `"notifyID":"n"`) {
+		t.Errorf("request = %s, error = %v", request, err)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no command":       nil,
@@ -133,6 +158,7 @@ func TestUsageErrors(t *testing.T) {
 		"invalid host":     {"list-users", "-host", "nowhere"},
 		"missing argument": {"get-project"},
 		"missing file":     {"create-probe", "-project-id", "p", "-file", "nowhere"},
+		"missing manifest": {"create-experiment", "-project-id", "p", "-infrastructure-id", "i", "-file", "nowhere"},
 		"typo in probe":    {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},
 	} {
 		if output, request, err := execute(t, `{}`, args...); err == nil || output != "" || request != "" {

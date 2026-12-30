@@ -331,3 +331,18 @@ func TestGetInfrastructureNotFound(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestExperimentManifestMustBeJSON(t *testing.T) {
+	client, server := serve(t, http.StatusOK, `{}`)
+	_, err := client.CreateExperiment(t.Context(), "p", ExperimentSpec{InfrastructureID: "i", Manifest: "kind: Workflow"})
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok || len(server.all) != 0 {
+		t.Errorf("got %v after %d requests", err, len(server.all))
+	}
+}
+
+func TestPausingWithoutScheduleIsRefused(t *testing.T) {
+	client, server := serve(t, http.StatusOK, `{"data":{"getExperiment":{"experimentDetails":{"cronSyntax":""}}}}`)
+	if err := client.SetExperimentScheduleEnabled(t.Context(), "p", "x", false); !errors.Is(err, ErrNoSchedule) || len(server.all) != 1 {
+		t.Errorf("got %v after %d requests", err, len(server.all))
+	}
+}

@@ -5,6 +5,7 @@ package litmus
 import (
 	"cmp"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -474,6 +475,188 @@ func TestIntegrationProbes(t *testing.T) {
 	} {
 		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s a deleted probe: got %v", name, err)
+		}
+	}
+}
+
+// workflow returns a manifest with one fault, which uses the probe "web".
+func workflow(t *testing.T, name, schedule string) string {
+	t.Helper()
+	// It has to be YAML: Litmus removes any "}}" from it, which breaks JSON.
+	const engine = `
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  generateName: pod-delete
+  annotations:
+    probeRef: '[{"name":"web","mode":"SOT"}]'
+spec:
+  experiments:
+    - name: pod-delete
+      spec: {}
+`
+	kind := "Workflow"
+	spec := map[string]any{"entrypoint": "fault", "templates": []any{map[string]any{
+		"name": "fault", "inputs": map[string]any{"artifacts": []any{map[string]any{"name": "fault", "path": "/tmp/fault.yaml", "raw": map[string]any{"data": engine}}}},
+	}}}
+	if schedule != "" {
+		kind, spec = "CronWorkflow", map[string]any{"schedule": schedule, "workflowSpec": spec}
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name, "namespace": "litmus"}, "spec": spec,
+	})
+	must(t, err)
+	return string(manifest)
+}
+
+func TestIntegrationExperiments(t *testing.T) {
+	c := admin(t)
+	ctx := t.Context()
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+	environment := newEnvironment(t, c, project)
+	defer func() { must(t, c.DeleteEnvironment(t.Context(), project.ID, environment.ID)) }()
+	registration, err := c.RegisterInfrastructure(ctx, project.ID, RegisterInfrastructureRequest{
+		Name: "infra", EnvironmentID: environment.ID, Scope: InfrastructureScopeCluster,
+	})
+	must(t, err)
+	_, err = c.CreateProbe(ctx, project.ID, ProbeSpec{Name: "web", HTTP: &HTTPProbe{
+		ProbeSettings: ProbeSettings{Timeout: "1s", Interval: "1s"}, URL: "http://web", Method: HTTPMethod{Get: &HTTPGet{Criteria: "==", ResponseCode: "200"}},
+	}})
+	must(t, err)
+
+	spec := ExperimentSpec{InfrastructureID: registration.ID, Description: "d", Tags: []string{"a"}, Manifest: workflow(t, "first", "")}
+	if _, err := c.CreateExperiment(ctx, project.ID, spec); err == nil {
+		t.Error("an experiment was created on an inactive infrastructure")
+	}
+	agent := connectAgent(t, c, project.ID, registration)
+	id, err := c.CreateExperiment(ctx, project.ID, spec)
+	must(t, err)
+	experiment, err := c.GetExperiment(ctx, project.ID, id)
+	must(t, err)
+	if experiment.Name != "first" || experiment.Description != "d" || !reflect.DeepEqual(experiment.Tags, spec.Tags) || experiment.Schedule != "" ||
+		experiment.Infrastructure.ID != registration.ID || !reflect.DeepEqual(experiment.Weights, []FaultWeight{{"pod-delete", 10}}) || len(experiment.RecentRuns) != 0 {
+		t.Errorf("experiment = %+v", experiment)
+	}
+
+	// A run goes from queued to running to completed.
+	notifyID, err := c.RunExperiment(ctx, project.ID, id)
+	must(t, err)
+	phase := func(want RunPhase) *ExperimentRun {
+		t.Helper()
+		run, err := c.FindExperimentRunByNotifyID(ctx, project.ID, notifyID)
+		must(t, err)
+		if run.Phase != want || run.ExperimentID != id || run.NotifyID != notifyID {
+			t.Errorf("run = %+v, want phase %s", run, want)
+		}
+		return run
+	}
+	phase(RunPhaseQueued)
+	manifest := agent.next("create")
+	first := rand.Text()
+	agent.report(manifest, first, RunPhaseRunning, nil)
+	phase(RunPhaseRunning)
+	agent.report(manifest, first, RunPhaseCompleted, map[string]any{"node": map[string]any{"type": "ChaosEngine", "chaosData": map[string]any{
+		"engineName": "pod-delete-x", "experimentVerdict": "Pass", "probeSuccessPercentage": "50",
+	}}})
+	phase(RunPhaseCompleted)
+	run, err := c.GetExperimentRun(ctx, project.ID, first)
+	must(t, err)
+	if run.ID != first || run.ResiliencyScore != 50 || run.TotalFaults != 1 || run.FaultsPassed != 1 || run.Sequence != 1 {
+		t.Errorf("completed run = %+v", run)
+	}
+
+	if err := c.StopExperimentRuns(ctx, project.ID, id); err == nil {
+		t.Error("runs were stopped when none was in progress")
+	}
+	for name, stop := range map[string]func(string) error{
+		"one": func(run string) error { return c.StopExperimentRun(ctx, project.ID, id, run) },
+		"all": func(string) error { return c.StopExperimentRuns(ctx, project.ID, id) },
+	} {
+		notifyID, err = c.RunExperiment(ctx, project.ID, id)
+		must(t, err)
+		run := rand.Text()
+		agent.report(agent.next("create"), run, RunPhaseRunning, nil)
+		must(t, stop(run))
+		agent.next("workflow_run_stop")
+		if phase(RunPhaseStopped); t.Failed() {
+			t.Fatalf("stopping %s failed", name)
+		}
+	}
+
+	spec.Manifest, spec.Tags = workflow(t, "renamed", ""), nil
+	must(t, c.UpdateExperiment(ctx, project.ID, id, spec))
+	agent.next("update")
+	experiment, err = c.GetExperiment(ctx, project.ID, id)
+	must(t, err)
+	if experiment.Name != "renamed" || len(experiment.Tags) != 0 || len(experiment.RecentRuns) != 3 || experiment.RecentRuns[2].ID != first {
+		t.Errorf("updated experiment = %+v", experiment)
+	}
+
+	// Schedules can be paused, and nothing else.
+	spec.Manifest = workflow(t, "nightly", "0 0 * * *")
+	nightly, err := c.CreateExperiment(ctx, project.ID, spec)
+	must(t, err)
+	if run, err := c.RunExperiment(ctx, project.ID, nightly); err != nil || run != "" {
+		t.Errorf("scheduled run = %q, error = %v", run, err)
+	}
+	agent.next("create")
+	for _, enabled := range []bool{false, true} {
+		must(t, c.SetExperimentScheduleEnabled(ctx, project.ID, nightly, enabled))
+		if paused := strings.Contains(agent.next("update"), `"suspend":true`); paused == enabled {
+			t.Errorf("enabled = %t, paused = %t", enabled, paused)
+		}
+	}
+	if err := c.SetExperimentScheduleEnabled(ctx, project.ID, id, false); !errors.Is(err, ErrNoSchedule) {
+		t.Errorf("pause without schedule: got %v", err)
+	}
+
+	for name, test := range map[string]struct {
+		request       ListExperimentsRequest
+		total, length int
+	}{
+		"all":            {ListExperimentsRequest{}, 2, 2},
+		"IDs":            {ListExperimentsRequest{IDs: []string{id}}, 1, 1},
+		"page":           {ListExperimentsRequest{Pagination: &Pagination{Limit: 1}}, 2, 1},
+		"scheduled":      {ListExperimentsRequest{Filter: &ExperimentFilter{ScheduleType: ScheduleTypeCron, Name: "^night"}}, 1, 1},
+		"not scheduled":  {ListExperimentsRequest{Filter: &ExperimentFilter{ScheduleType: ScheduleTypeNonCron}}, 1, 1},
+		"inactive":       {ListExperimentsRequest{Filter: &ExperimentFilter{InfrastructureActive: new(false)}}, 0, 0},
+		"infrastructure": {ListExperimentsRequest{Filter: &ExperimentFilter{InfrastructureID: registration.ID}}, 2, 2},
+	} {
+		list, err := c.ListExperiments(ctx, project.ID, test.request)
+		must(t, err)
+		if list.Total != test.total || len(list.Experiments) != test.length {
+			t.Errorf("%s: list = %+v", name, list)
+		}
+	}
+	for name, test := range map[string]struct {
+		request       ListExperimentRunsRequest
+		total, length int
+	}{
+		"all":        {ListExperimentRunsRequest{}, 3, 3},
+		"IDs":        {ListExperimentRunsRequest{IDs: []string{first}}, 1, 1},
+		"experiment": {ListExperimentRunsRequest{ExperimentIDs: []string{nightly}}, 0, 0},
+		"page":       {ListExperimentRunsRequest{Pagination: &Pagination{Limit: 1}}, 3, 1},
+		"phase":      {ListExperimentRunsRequest{Filter: &ExperimentRunFilter{ExperimentName: "^ren", Phases: []RunPhase{RunPhaseStopped}}}, 2, 2},
+	} {
+		list, err := c.ListExperimentRuns(ctx, project.ID, test.request)
+		must(t, err)
+		if list.Total != test.total || len(list.Runs) != test.length {
+			t.Errorf("runs, %s: list = %+v", name, list)
+		}
+	}
+
+	must(t, c.DeleteExperimentRun(ctx, project.ID, id, first))
+	if _, err := c.GetExperimentRun(ctx, project.ID, first); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted run: got %v", err)
+	}
+	must(t, c.DeleteExperiment(ctx, project.ID, id))
+	if _, err := c.GetExperiment(ctx, project.ID, id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted experiment: got %v", err)
+	}
+	for _, missing := range []string{id, "missing"} {
+		if err := c.DeleteExperiment(ctx, project.ID, missing); !errors.Is(err, ErrNotFound) {
+			t.Errorf("deleting experiment %s again: got %v", missing, err)
 		}
 	}
 }

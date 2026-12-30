@@ -45,7 +45,9 @@ func (e *APIError) Is(target error) bool {
 	return target == ErrNotFound &&
 		(e.Code == "user does not exist" ||
 			e.Code == "project does not exist" ||
-			strings.Contains(e.Message, "no documents in result"))
+			strings.Contains(e.Message, "no documents in result") ||
+			strings.Contains(e.Message, "no matching experiment") ||
+			strings.Contains(e.Message, "experiment already deleted"))
 }
 
 func newRESTError(status int, raw []byte) error {
