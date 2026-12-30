@@ -78,8 +78,10 @@ Experiments, chaos infrastructure, probes, hubs and GitOps are not covered.
   admin included.
 - Getting a project that does not exist answers a generic server error, so it cannot be
   told apart with `ErrNotFound`.
-- Environment IDs are unique across all projects and stay taken after deletion. The
-  default ID comes from the name, so set `ID` when names can repeat.
+- Environment IDs are unique across all projects. The default ID comes from the name,
+  so set `ID` when names can repeat.
+- Deleting a project leaves its environments behind, out of reach and with their IDs
+  still taken. Delete the environments first.
 - Updating an environment that does not exist reports success.
 - Users cannot be deleted, only deactivated, and admins cannot edit their details.
 
@@ -125,6 +127,14 @@ make down              # stop it and delete its data
 ```
 
 Set `LITMUS_VERSION` to try another release, such as `LITMUS_VERSION=latest make up`.
+
+Tests come in three layers, from fastest to closest to reality:
+
+1. **Unit** (`client_test.go`): transport, errors, options and edge cases.
+2. **Contract** (`contract_test.go`): the exact requests and results of every operation,
+   and that every failure reaches the caller. An operation without one fails the tests.
+3. **Integration** (`integration_test.go`): whole scenarios against a real Litmus,
+   including permissions, API tokens and the behaviours listed above.
 
 Releases are cut by running the *Release* workflow, which picks the version from the
 commit messages.

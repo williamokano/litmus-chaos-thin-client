@@ -14,26 +14,39 @@ import (
 
 // request is what the fake server received.
 type request struct {
-	method, uri, authorization, body string
+	method, uri, authorization, contentType, body string
 }
 
-// serve returns a client for a fake server that always gives the same answer,
-// and the last request that server received.
-func serve(t *testing.T, status int, response string) (*Client, *request) {
+// fakeServer answers with canned responses and records what it receives.
+type fakeServer struct {
+	request // the last one
+	all     []request
+	failAt  int // position, from 1, of a request to answer with a server error
+}
+
+// serve returns a client for a fake server that gives the responses in order,
+// repeating the last one.
+func serve(t *testing.T, status int, responses ...string) (*Client, *fakeServer) {
 	t.Helper()
-	got := &request{}
+	fake := &fakeServer{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		*got = request{r.Method, r.RequestURI, r.Header.Get("Authorization"), string(body)}
+		fake.request = request{r.Method, r.RequestURI, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), string(body)}
+		fake.all = append(fake.all, fake.request)
+		if len(fake.all) == fake.failAt {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"server_error","errorDescription":"boom"}`)
+			return
+		}
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, response)
+		_, _ = io.WriteString(w, responses[min(len(fake.all), len(responses))-1])
 	}))
 	t.Cleanup(server.Close)
 	client, err := New(t.Context(), server.URL+"/", Credentials{Token: "secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client, got
+	return client, fake
 }
 
 func TestNewRejectsInvalidInput(t *testing.T) {
@@ -78,9 +91,23 @@ func TestLogin(t *testing.T) {
 		t.Errorf("authorization = %q", authorization)
 	}
 
+	if client.token != "session" {
+		t.Errorf("token = %q", client.token)
+	}
+
 	_, err = New(t.Context(), server.URL, Credentials{Username: "admin", Password: "wrong"})
 	if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.Code != "invalid_credentials" {
 		t.Errorf("wrong password: got %v", err)
+	}
+}
+
+func TestLoginWithoutToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	if _, err := New(t.Context(), server.URL, Credentials{Username: "admin", Password: "litmus"}); err == nil {
+		t.Error("expected an error")
 	}
 }
 
@@ -120,16 +147,6 @@ func TestListProjects(t *testing.T) {
 	want := "/auth/list_projects?createdByMe=false&limit=5&page=1&projectName=a+b&sortAscending=true&sortField=name"
 	if got.uri != want {
 		t.Errorf("uri = %s", got.uri)
-	}
-}
-
-func TestLeaveProjectSendsRole(t *testing.T) {
-	client, got := serve(t, http.StatusOK, `{"role":"Owner"}`)
-	if err := client.LeaveProject(t.Context(), "p1"); err != nil {
-		t.Fatal(err)
-	}
-	if got.uri != "/auth/leave_project" || got.body != `{"projectID":"p1","role":"Owner"}` {
-		t.Errorf("request = %+v", got)
 	}
 }
 
@@ -209,25 +226,81 @@ func TestErrors(t *testing.T) {
 		})
 	}
 
-	t.Run("html with status 200", func(t *testing.T) {
+	for _, response := range []string{`<html>`, ``, `{"data":{"getEnvironment":null}}`, `{"data":{}}`, `{"data":{"getEnvironment":[]}}`} {
+		t.Run("unusable GraphQL result "+response, func(t *testing.T) {
+			client, _ := serve(t, http.StatusOK, response)
+			if getEnvironment(t.Context(), client) == nil {
+				t.Error("expected an error")
+			}
+		})
+	}
+	t.Run("unusable REST result", func(t *testing.T) {
 		client, _ := serve(t, http.StatusOK, `<html>`)
-		if getUser(t.Context(), client) == nil || getEnvironment(t.Context(), client) == nil {
+		if getUser(t.Context(), client) == nil {
 			t.Error("expected an error")
 		}
 	})
 }
 
-func TestMissingArgumentsDoNotReachTheServer(t *testing.T) {
-	client, got := serve(t, http.StatusOK, `{}`)
-	_, createErr := client.CreateEnvironment(t.Context(), "p", CreateEnvironmentRequest{Type: EnvironmentTypeProd})
-	_, getErr := client.GetProject(t.Context(), "")
-	for _, err := range []error{createErr, getErr, client.InviteMember(t.Context(), "p", "u", "")} {
-		if !errors.Is(err, ErrMissingArgument) {
-			t.Errorf("got %v", err)
+func TestAPIErrorText(t *testing.T) {
+	for want, err := range map[string]APIError{
+		"litmus: unauthorized: No access (status 401)": {StatusCode: 401, Code: "unauthorized", Message: "No access"},
+		"litmus: unauthorized (status 401)":            {StatusCode: 401, Code: "unauthorized"},
+		"litmus: same (status 400)":                    {StatusCode: 400, Code: "same", Message: "same"},
+		"litmus: No access (status 401)":               {StatusCode: 401, Message: "No access"},
+	} {
+		if err.Error() != want {
+			t.Errorf("got %q, want %q", err.Error(), want)
 		}
 	}
-	if got.uri != "" {
-		t.Errorf("unexpected request to %s", got.uri)
+}
+
+func TestOptions(t *testing.T) {
+	var path string
+	httpClient := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		path = r.URL.Path
+		return nil, io.ErrUnexpectedEOF
+	})}
+	client, err := New(t.Context(), "http://litmus.invalid/base/", Credentials{Token: "t"}, WithHTTPClient(httpClient), WithGraphQLPath("query"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DeleteEnvironment(t.Context(), "p", "e"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("transport error is not wrapped: %v", err)
+	}
+	if path != "/base/query" {
+		t.Errorf("path = %s", path)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCanceledContext(t *testing.T) {
+	client, fake := serve(t, http.StatusOK, `[]`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := client.ListUsers(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	if len(fake.all) != 0 {
+		t.Error("the request was sent")
+	}
+}
+
+func TestTruncatedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+	client, err := New(t.Context(), server.URL, Credentials{Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ListUsers(t.Context()); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("got %v", err)
 	}
 }
 

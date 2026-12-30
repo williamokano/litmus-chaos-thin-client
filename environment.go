@@ -36,8 +36,8 @@ const environmentFields = `{
 // CreateEnvironmentRequest describes a new environment. Name and Type are
 // mandatory; an empty ID is derived from the name, as the control plane UI does.
 //
-// Litmus requires IDs to be unique across all projects, and keeps them taken
-// after the environment is deleted. Set ID when names can repeat.
+// Litmus requires IDs to be unique across all projects, not just within one. Set
+// ID when names can repeat.
 type CreateEnvironmentRequest struct {
 	ID          string          `json:"environmentID"`
 	Name        string          `json:"name"`

@@ -12,7 +12,7 @@ lint: ## Run the linters
 
 .PHONY: test
 test: ## Run the unit tests
-	go test -race ./...
+	go test -race -cover ./...
 
 .PHONY: up
 up: ## Start a local Litmus on http://localhost:1337 (admin / litmus)

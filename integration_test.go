@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -42,6 +43,11 @@ func must(t *testing.T, err error) {
 	}
 }
 
+func hasStatus(err error, status int) bool {
+	apiErr, ok := errors.AsType[*APIError](err)
+	return ok && apiErr.StatusCode == status
+}
+
 func newProject(t *testing.T, c *Client) *Project {
 	t.Helper()
 	project, err := c.CreateProject(t.Context(), CreateProjectRequest{Name: "it-" + rand.Text(), Description: "demo", Tags: []string{"x"}})
@@ -69,10 +75,8 @@ func TestIntegrationProjects(t *testing.T) {
 		t.Errorf("createdAt = %v", created.CreatedAt)
 	}
 
-	if _, err := c.CreateProject(t.Context(), CreateProjectRequest{Name: created.Name}); err == nil {
-		t.Error("duplicate name: expected an error")
-	} else {
-		t.Log("duplicate name:", err)
+	if _, err := c.CreateProject(t.Context(), CreateProjectRequest{Name: created.Name}); !hasStatus(err, http.StatusBadRequest) {
+		t.Errorf("duplicate name: got %v", err)
 	}
 
 	renamed := created.Name + "-renamed"
@@ -95,11 +99,6 @@ func TestIntegrationProjects(t *testing.T) {
 	if list.Total != 0 {
 		t.Errorf("list after delete = %+v", list)
 	}
-	_, err = c.GetProject(t.Context(), created.ID)
-	if err == nil {
-		t.Error("deleted project: expected an error")
-	}
-	t.Log("deleted project:", err)
 }
 
 func TestIntegrationUsers(t *testing.T) {
@@ -207,7 +206,7 @@ func TestIntegrationEnvironments(t *testing.T) {
 	project := newProject(t, c)
 	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
 
-	// Environment IDs are unique across projects and stay taken after deletion.
+	// Environment IDs are unique across projects.
 	suffix := rand.Text()
 	firstID, otherID := "my_"+suffix, "other_"+suffix
 
@@ -267,10 +266,96 @@ func TestIntegrationEnvironments(t *testing.T) {
 	if environment.Description != "" || len(environment.Tags) != 0 || environment.Name != "renamed" {
 		t.Errorf("after clear = %+v", environment)
 	}
-	t.Log("update missing environment:", c.UpdateEnvironment(t.Context(), project.ID, UpdateEnvironmentRequest{ID: "nope", Name: new("x")}))
-
 	must(t, c.DeleteEnvironment(t.Context(), project.ID, firstID))
+	must(t, c.DeleteEnvironment(t.Context(), project.ID, otherID))
 	if _, err := c.GetEnvironment(t.Context(), project.ID, firstID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleted environment: got %v", err)
+	}
+}
+
+// API tokens are what the readme recommends, for both the REST and GraphQL services.
+func TestIntegrationAPIToken(t *testing.T) {
+	c := admin(t)
+	self, err := c.FindUserByUsername(t.Context(), "admin")
+	must(t, err)
+	created, err := c.rest[struct{ AccessToken string }](t.Context(), http.MethodPost, "/auth/create_token", map[string]any{
+		"user_id": self.ID, "name": "it-" + rand.Text(), "days_until_expiration": 1,
+	})
+	must(t, err)
+
+	withToken, err := New(t.Context(), c.baseURL, Credentials{Token: created.AccessToken})
+	must(t, err)
+	project := newProject(t, withToken)
+	defer func() { must(t, withToken.DeleteProject(t.Context(), project.ID)) }()
+	_, err = withToken.ListEnvironments(t.Context(), project.ID, ListEnvironmentsRequest{})
+	must(t, err)
+
+	invalid, err := New(t.Context(), c.baseURL, Credentials{Token: "invalid"})
+	must(t, err)
+	if _, err := invalid.ListUsers(t.Context()); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("invalid token: got %v", err)
+	}
+}
+
+func TestIntegrationPermissions(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+	user, own := newUser(t, c)
+
+	if _, err := own.GetProject(t.Context(), project.ID); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("get project as a stranger: got %v", err)
+	}
+	if _, err := own.ListEnvironments(t.Context(), project.ID, ListEnvironmentsRequest{}); err == nil {
+		t.Error("list environments as a stranger: expected an error")
+	}
+
+	must(t, c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleViewer))
+	must(t, own.AcceptInvitation(t.Context(), project.ID))
+	_, err := own.GetProject(t.Context(), project.ID)
+	must(t, err)
+	_, err = own.ListEnvironments(t.Context(), project.ID, ListEnvironmentsRequest{})
+	must(t, err)
+	if err := own.RenameProject(t.Context(), project.ID, "mine"); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("rename as a viewer: got %v", err)
+	}
+	if err := own.DeleteProject(t.Context(), project.ID); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("delete as a viewer: got %v", err)
+	}
+	_, err = own.CreateEnvironment(t.Context(), project.ID, CreateEnvironmentRequest{Name: rand.Text(), Type: EnvironmentTypeProd})
+	if err == nil {
+		t.Error("create environment as a viewer: expected an error")
+	}
+	if err := c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleViewer); !hasStatus(err, http.StatusBadRequest) {
+		t.Errorf("invite a member again: got %v", err)
+	}
+}
+
+// A failure here means that Litmus changed: update the readme and the docs.
+func TestIntegrationDocumentedQuirks(t *testing.T) {
+	c := admin(t)
+	first, second := newProject(t, c), newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), second.ID)) }()
+
+	request := CreateEnvironmentRequest{Name: rand.Text(), Type: EnvironmentTypeProd}
+	environment, err := c.CreateEnvironment(t.Context(), first.ID, request)
+	must(t, err)
+	if _, err := c.CreateEnvironment(t.Context(), second.ID, request); err == nil {
+		t.Error("environment IDs can repeat across projects")
+	}
+	must(t, c.DeleteEnvironment(t.Context(), first.ID, environment.ID))
+	_, err = c.CreateEnvironment(t.Context(), first.ID, request)
+	must(t, err) // deletion frees the ID
+
+	if err := c.UpdateEnvironment(t.Context(), first.ID, UpdateEnvironmentRequest{ID: "missing", Name: new("x")}); err != nil {
+		t.Errorf("updating a missing environment fails: %v", err)
+	}
+
+	must(t, c.DeleteProject(t.Context(), first.ID))
+	if _, err := c.CreateEnvironment(t.Context(), second.ID, request); err == nil {
+		t.Error("deleting a project frees the IDs of its environments")
+	}
+	if _, err := c.GetProject(t.Context(), first.ID); !hasStatus(err, http.StatusInternalServerError) || errors.Is(err, ErrNotFound) {
+		t.Errorf("getting a missing project: got %v", err)
 	}
 }

@@ -59,9 +59,10 @@ func (c *Client) graphql[T any](ctx context.Context, field, document string, var
 	if err != nil {
 		return out, fmt.Errorf("decode %s response: %w", field, err)
 	}
+	// The schema lets results be null; treating that as empty would hide a failure.
 	value, ok := result.Data[field]
-	if !ok {
-		return out, fmt.Errorf("decode %s response: field is missing", field)
+	if !ok || string(value) == "null" {
+		return out, fmt.Errorf("decode %s response: no data", field)
 	}
 	if err := json.Unmarshal(value, &out); err != nil {
 		return out, fmt.Errorf("decode %s response: %w", field, err)

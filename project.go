@@ -133,6 +133,9 @@ func (c *Client) RenameProject(ctx context.Context, projectID, name string) erro
 }
 
 // DeleteProject permanently deletes a project. It needs Litmus 3.10.0 or later.
+//
+// Delete its environments first: Litmus leaves them behind, out of reach and with
+// their IDs still taken.
 func (c *Client) DeleteProject(ctx context.Context, projectID string) error {
 	if err := require("project ID", projectID); err != nil {
 		return err
