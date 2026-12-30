@@ -20,7 +20,7 @@ const (
 		"infraIDs":null,"isRemoved":false,"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
 	infrastructureJSON = `{"projectID":"p1","environmentID":"e1","infraID":"i1","name":"infra","description":"","tags":[],
 		"platformName":"Others","infraScope":"cluster","infraNamespace":"litmus","serviceAccount":"litmus","isInfraConfirmed":true,
-		"isActive":true,"version":"3.33.0","updateStatus":"NOT_REQUIRED","noOfExperiments":null,"noOfExperimentRuns":2,
+		"isActive":true,"version":"3.33.0","noOfExperiments":null,"noOfExperimentRuns":2,
 		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
 	done = `{"message":"successful"}`
 )
@@ -37,7 +37,7 @@ var (
 	infrastructure = Infrastructure{
 		Audit: environment.Audit, ProjectID: "p1", EnvironmentID: "e1", ID: "i1", Name: "infra", Tags: []string{},
 		PlatformName: "Others", Scope: InfrastructureScopeCluster, Namespace: "litmus", ServiceAccount: "litmus",
-		IsConfirmed: true, IsActive: true, Version: "3.33.0", UpdateStatus: UpdateNotRequired, ExperimentRuns: 2,
+		IsConfirmed: true, IsActive: true, Version: "3.33.0", ExperimentRuns: 2,
 	}
 )
 

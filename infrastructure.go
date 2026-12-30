@@ -15,16 +15,6 @@ const (
 	InfrastructureScopeNamespace InfrastructureScope = "namespace"
 )
 
-// UpdateStatus tells whether the agent of an infrastructure should be upgraded.
-type UpdateStatus string
-
-// States of an agent compared with the control plane.
-const (
-	UpdateAvailable   UpdateStatus = "AVAILABLE"
-	UpdateMandatory   UpdateStatus = "MANDATORY"
-	UpdateNotRequired UpdateStatus = "NOT_REQUIRED"
-)
-
 // Infrastructure is a Kubernetes cluster, or a namespace of one, where an agent
 // runs experiments.
 type Infrastructure struct {
@@ -43,16 +33,15 @@ type Infrastructure struct {
 	IsConfirmed bool `json:"isInfraConfirmed"`
 	// IsActive is true while the agent is connected. Experiments need it.
 	IsActive bool `json:"isActive"`
-	// Version and UpdateStatus are empty until the agent connects.
-	Version        string       `json:"version"`
-	UpdateStatus   UpdateStatus `json:"updateStatus"`
-	Experiments    int          `json:"noOfExperiments"`
-	ExperimentRuns int          `json:"noOfExperimentRuns"`
+	// Version is empty until the agent connects.
+	Version        string `json:"version"`
+	Experiments    int    `json:"noOfExperiments"`
+	ExperimentRuns int    `json:"noOfExperimentRuns"`
 }
 
 const infrastructureFields = `{
 	projectID environmentID infraID name description tags platformName infraScope
-	infraNamespace serviceAccount isInfraConfirmed isActive version updateStatus
+	infraNamespace serviceAccount isInfraConfirmed isActive version
 	noOfExperiments noOfExperimentRuns isRemoved
 	createdAt createdBy { userID username email }
 	updatedAt updatedBy { userID username email }
