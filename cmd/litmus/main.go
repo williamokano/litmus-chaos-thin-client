@@ -1,0 +1,158 @@
+// Command litmus runs single operations of the client, mostly to try it out.
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+
+	litmus "github.com/williamokano/litmus-chaos-thin-client"
+)
+
+// stringList is a flag that can be repeated.
+type stringList []string
+
+func (l *stringList) String() string { return strings.Join(*l, ",") }
+
+func (l *stringList) Set(value string) error {
+	*l = append(*l, value)
+	return nil
+}
+
+type options struct {
+	projectID, environmentID, username string
+	name, description, kind            string
+	tags                               stringList
+	set                                map[string]bool
+}
+
+// changed returns a pointer to value if the flag was given, and nil otherwise.
+func changed[T any](o options, name string, value T) *T {
+	if !o.set[name] {
+		return nil
+	}
+	return &value
+}
+
+type command func(context.Context, *litmus.Client, options) (any, error)
+
+var commands = map[string]command{
+	"list-projects": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListProjects(ctx, litmus.ListProjectsRequest{Name: o.name})
+	},
+	"get-project": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetProject(ctx, o.projectID)
+	},
+	"create-project": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.CreateProject(ctx, litmus.CreateProjectRequest{Name: o.name, Description: o.description, Tags: o.tags})
+	},
+	"rename-project": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.RenameProject(ctx, o.projectID, o.name)
+	},
+	"delete-project": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteProject(ctx, o.projectID)
+	},
+	"list-members": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListMembers(ctx, o.projectID)
+	},
+	"list-users": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return c.ListUsers(ctx)
+	},
+	"find-user": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.FindUserByUsername(ctx, o.username)
+	},
+	"list-environments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListEnvironments(ctx, o.projectID, litmus.ListEnvironmentsRequest{Filter: &litmus.EnvironmentFilter{
+			Name: o.name, Description: o.description, Type: litmus.EnvironmentType(o.kind), Tags: o.tags,
+		}})
+	},
+	"get-environment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetEnvironment(ctx, o.projectID, o.environmentID)
+	},
+	"create-environment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.CreateEnvironment(ctx, o.projectID, litmus.CreateEnvironmentRequest{
+			ID: o.environmentID, Name: o.name, Type: litmus.EnvironmentType(o.kind), Description: o.description, Tags: o.tags,
+		})
+	},
+	"update-environment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.UpdateEnvironment(ctx, o.projectID, litmus.UpdateEnvironmentRequest{
+			ID:          o.environmentID,
+			Name:        changed(o, "name", o.name),
+			Type:        changed(o, "type", litmus.EnvironmentType(o.kind)),
+			Description: changed(o, "description", o.description),
+			Tags:        o.tags,
+		})
+	},
+	"delete-environment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteEnvironment(ctx, o.projectID, o.environmentID)
+	},
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, out io.Writer) error {
+	names := make([]string, 0, len(commands))
+	for name := range commands {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	usage := "usage: litmus <command> [flags]\n\ncommands:\n  " + strings.Join(names, "\n  ")
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	execute, ok := commands[args[0]]
+	if !ok {
+		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
+	}
+
+	var o options
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	host := flags.String("host", "", "control plane URL (LITMUS_CHAOS_HOST)")
+	token := flags.String("token", "", "API token (LITMUS_CHAOS_TOKEN, or LITMUS_CHAOS_USERNAME and LITMUS_CHAOS_PASSWORD)")
+	flags.StringVar(&o.projectID, "project-id", "", "project ID")
+	flags.StringVar(&o.environmentID, "environment-id", "", "environment ID")
+	flags.StringVar(&o.username, "username", "", "username to find")
+	flags.StringVar(&o.name, "name", "", "name to set or filter by")
+	flags.StringVar(&o.description, "description", "", "description to set or filter by")
+	flags.StringVar(&o.kind, "type", "", "environment type: PROD or NON_PROD")
+	flags.Var(&o.tags, "tag", "tag; repeat for more")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	o.set = map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { o.set[f.Name] = true })
+
+	client, err := litmus.New(ctx, cmp.Or(*host, os.Getenv("LITMUS_CHAOS_HOST")), litmus.Credentials{
+		Token:    cmp.Or(*token, os.Getenv("LITMUS_CHAOS_TOKEN")),
+		Username: os.Getenv("LITMUS_CHAOS_USERNAME"),
+		Password: os.Getenv("LITMUS_CHAOS_PASSWORD"),
+	})
+	if err != nil {
+		return err
+	}
+	result, err := execute(ctx, client, o)
+	if err != nil || result == nil {
+		return err
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(result)
+}

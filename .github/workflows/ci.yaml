@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, to notice when a new Litmus release breaks the client.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false # there are no dependencies to cache
+      - run: go mod tidy -diff
+      - uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.14
+          args: --build-tags integration
+      - run: go test -race ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        litmus: ["3.33.0", latest]
+    # "latest" is an early warning: it must not block pull requests.
+    continue-on-error: ${{ matrix.litmus == 'latest' && github.event_name != 'schedule' }}
+    env:
+      LITMUS_VERSION: ${{ matrix.litmus }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make test-integration
+      - if: failure()
+        run: docker compose -f dev/compose.yaml logs auth graphql proxy

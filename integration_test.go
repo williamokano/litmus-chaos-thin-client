@@ -1,0 +1,276 @@
+//go:build integration
+
+package litmus
+
+import (
+	"cmp"
+	"crypto/rand"
+	"errors"
+	"os"
+	"testing"
+	"time"
+)
+
+const (
+	initialPassword = "litmus"
+	password        = "Litmus@123"
+)
+
+// admin returns a client for the stack in dev/compose.yaml, changing the initial
+// password on first use because Litmus demands it.
+func admin(t *testing.T) *Client {
+	t.Helper()
+	host := cmp.Or(os.Getenv("LITMUS_CHAOS_HOST"), "http://localhost:1337")
+	client, err := New(t.Context(), host, Credentials{Username: "admin", Password: password})
+	if err == nil {
+		return client
+	}
+	client, err = New(t.Context(), host, Credentials{Username: "admin", Password: initialPassword})
+	must(t, err)
+	_, err = client.CreateProject(t.Context(), CreateProjectRequest{Name: "too early"})
+	if _, ok := errors.AsType[*APIError](err); !ok {
+		t.Fatalf("project creation with the initial password: got %v", err)
+	}
+	must(t, client.UpdatePassword(t.Context(), initialPassword, password))
+	return client
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newProject(t *testing.T, c *Client) *Project {
+	t.Helper()
+	project, err := c.CreateProject(t.Context(), CreateProjectRequest{Name: "it-" + rand.Text(), Description: "demo", Tags: []string{"x"}})
+	must(t, err)
+	return project
+}
+
+// newUser creates a user who has already changed the initial password.
+func newUser(t *testing.T, c *Client) (*User, *Client) {
+	t.Helper()
+	user, err := c.CreateUser(t.Context(), CreateUserRequest{
+		Username: "u" + rand.Text(), Password: "Initial@123", Role: RoleUser, Email: "jane@example.com", Name: "Jane",
+	})
+	must(t, err)
+	client, err := New(t.Context(), c.baseURL, Credentials{Username: user.Username, Password: "Initial@123"})
+	must(t, err)
+	must(t, client.UpdatePassword(t.Context(), "Initial@123", password))
+	return user, client
+}
+
+func TestIntegrationProjects(t *testing.T) {
+	c := admin(t)
+	created := newProject(t, c)
+	if time.Since(created.CreatedAt.Time).Abs() > time.Minute {
+		t.Errorf("createdAt = %v", created.CreatedAt)
+	}
+
+	if _, err := c.CreateProject(t.Context(), CreateProjectRequest{Name: created.Name}); err == nil {
+		t.Error("duplicate name: expected an error")
+	} else {
+		t.Log("duplicate name:", err)
+	}
+
+	renamed := created.Name + "-renamed"
+	must(t, c.RenameProject(t.Context(), created.ID, renamed))
+	project, err := c.GetProject(t.Context(), created.ID)
+	must(t, err)
+	if project.Name != renamed || project.Description != "demo" || len(project.Tags) != 1 || len(project.Members) != 1 {
+		t.Errorf("project = %+v", project)
+	}
+
+	list, err := c.ListProjects(t.Context(), ListProjectsRequest{Name: renamed})
+	must(t, err)
+	if list.Total != 1 || list.Projects[0].ID != created.ID {
+		t.Errorf("list = %+v", list)
+	}
+
+	must(t, c.DeleteProject(t.Context(), created.ID))
+	list, err = c.ListProjects(t.Context(), ListProjectsRequest{Name: renamed})
+	must(t, err)
+	if list.Total != 0 {
+		t.Errorf("list after delete = %+v", list)
+	}
+	_, err = c.GetProject(t.Context(), created.ID)
+	if err == nil {
+		t.Error("deleted project: expected an error")
+	}
+	t.Log("deleted project:", err)
+}
+
+func TestIntegrationUsers(t *testing.T) {
+	c := admin(t)
+	created, own := newUser(t, c)
+
+	user, err := c.FindUserByUsername(t.Context(), created.Username)
+	must(t, err)
+	if user.ID != created.ID || user.Role != RoleUser || user.Email != "jane@example.com" || user.IsInitialLogin {
+		t.Errorf("user = %+v", user)
+	}
+	if _, err := c.FindUserByUsername(t.Context(), "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing username: got %v", err)
+	}
+	if _, err := c.GetUser(t.Context(), "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing user: got %v", err)
+	}
+
+	must(t, own.UpdateProfile(t.Context(), UpdateProfileRequest{Name: "Jane Doe"}))
+	user, err = own.FindUserByUsername(t.Context(), created.Username)
+	must(t, err)
+	if user.Name != "Jane Doe" || user.Email != "jane@example.com" {
+		t.Errorf("user after update = %+v", user)
+	}
+	if _, err := own.ListUsers(t.Context()); err == nil {
+		t.Error("list users as non-admin: expected an error")
+	}
+	users, err := c.ListUsers(t.Context())
+	must(t, err)
+	if len(users) < 2 {
+		t.Errorf("users = %+v", users)
+	}
+
+	login := func(password string) error {
+		_, err := New(t.Context(), c.baseURL, Credentials{Username: created.Username, Password: password})
+		return err
+	}
+	must(t, c.ResetPassword(t.Context(), created.Username, "Another@123"))
+	must(t, login("Another@123"))
+	must(t, c.DeactivateUser(t.Context(), created.Username))
+	if login("Another@123") == nil {
+		t.Error("login of deactivated user: expected an error")
+	}
+	user, err = c.GetUser(t.Context(), created.ID)
+	must(t, err)
+	if user.DeactivatedAt.IsZero() {
+		t.Error("deactivatedAt is not set")
+	}
+	must(t, c.ReactivateUser(t.Context(), created.Username))
+	must(t, login("Another@123"))
+}
+
+func TestIntegrationMembers(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+	user, own := newUser(t, c)
+
+	check := func(step string, role MemberRole, state InvitationState) {
+		t.Helper()
+		members, err := c.ListMembers(t.Context(), project.ID)
+		must(t, err)
+		for _, member := range members {
+			if member.UserID == user.ID {
+				if member.Role != role || member.Invitation != state {
+					t.Errorf("%s: member = %+v", step, member)
+				}
+				return
+			}
+		}
+		if state != "" {
+			t.Errorf("%s: user is not listed", step)
+		}
+	}
+
+	must(t, c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleViewer))
+	check("invite", MemberRoleViewer, InvitationPending)
+	invitations, err := own.ListInvitations(t.Context())
+	must(t, err)
+	if len(invitations) != 1 || invitations[0].ProjectID != project.ID || invitations[0].Role != MemberRoleViewer {
+		t.Errorf("invitations = %+v", invitations)
+	}
+	must(t, own.DeclineInvitation(t.Context(), project.ID))
+	check("decline", MemberRoleViewer, InvitationDeclined)
+
+	must(t, c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleExecutor))
+	must(t, own.AcceptInvitation(t.Context(), project.ID))
+	check("accept", MemberRoleExecutor, InvitationAccepted)
+	must(t, c.UpdateMemberRole(t.Context(), project.ID, user.ID, MemberRoleViewer))
+	check("update role", MemberRoleViewer, InvitationAccepted)
+	must(t, own.LeaveProject(t.Context(), project.ID))
+	check("leave", MemberRoleViewer, InvitationExited)
+
+	must(t, c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleViewer))
+	must(t, c.RemoveMember(t.Context(), project.ID, user.ID))
+	check("remove", "", "")
+
+	if err := c.LeaveProject(t.Context(), project.ID); err == nil {
+		t.Error("last owner leaving: expected an error")
+	}
+}
+
+func TestIntegrationEnvironments(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+
+	// Environment IDs are unique across projects and stay taken after deletion.
+	suffix := rand.Text()
+	firstID, otherID := "my_"+suffix, "other_"+suffix
+
+	created, err := c.CreateEnvironment(t.Context(), project.ID, CreateEnvironmentRequest{
+		Name: "my " + suffix, Type: EnvironmentTypeProd, Description: "keep me", Tags: []string{"a", "b"},
+	})
+	must(t, err)
+	if created.ID != firstID {
+		t.Errorf("environment = %+v", created)
+	}
+	_, err = c.CreateEnvironment(t.Context(), project.ID, CreateEnvironmentRequest{Name: "other " + suffix, Type: EnvironmentTypeNonProd})
+	must(t, err)
+
+	for name, test := range map[string]struct {
+		request ListEnvironmentsRequest
+		want    []string
+	}{
+		"ids":  {ListEnvironmentsRequest{IDs: []string{otherID}}, []string{otherID}},
+		"name": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Name: "MY"}}, []string{firstID}},
+		"type": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Type: EnvironmentTypeNonProd}}, []string{otherID}},
+		"tags": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Tags: []string{"a"}}}, []string{firstID}},
+		"sort": {
+			ListEnvironmentsRequest{Sort: &EnvironmentSort{Field: EnvironmentSortByName, Ascending: true}},
+			[]string{firstID, otherID},
+		},
+	} {
+		list, err := c.ListEnvironments(t.Context(), project.ID, test.request)
+		must(t, err)
+		if len(list.Environments) != len(test.want) || list.Total != len(test.want) {
+			t.Errorf("%s: list = %+v", name, list)
+			continue
+		}
+		for i, id := range test.want {
+			if list.Environments[i].ID != id {
+				t.Errorf("%s: list = %+v", name, list)
+			}
+		}
+	}
+	page, err := c.ListEnvironments(t.Context(), project.ID, ListEnvironmentsRequest{Pagination: &Pagination{Page: 0, Limit: 1}})
+	must(t, err)
+	if len(page.Environments) != 1 || page.Total != 2 {
+		t.Errorf("page = %+v", page)
+	}
+
+	must(t, c.UpdateEnvironment(t.Context(), project.ID, UpdateEnvironmentRequest{ID: firstID, Name: new("renamed")}))
+	environment, err := c.GetEnvironment(t.Context(), project.ID, firstID)
+	must(t, err)
+	if environment.Name != "renamed" || environment.Description != "keep me" || len(environment.Tags) != 2 || environment.Type != EnvironmentTypeProd {
+		t.Errorf("after rename = %+v", environment)
+	}
+	if environment.CreatedAt.IsZero() || environment.CreatedBy.Username != "admin" {
+		t.Errorf("audit = %+v", environment.Audit)
+	}
+	must(t, c.UpdateEnvironment(t.Context(), project.ID, UpdateEnvironmentRequest{ID: firstID, Description: new(""), Tags: []string{}}))
+	environment, err = c.GetEnvironment(t.Context(), project.ID, firstID)
+	must(t, err)
+	if environment.Description != "" || len(environment.Tags) != 0 || environment.Name != "renamed" {
+		t.Errorf("after clear = %+v", environment)
+	}
+	t.Log("update missing environment:", c.UpdateEnvironment(t.Context(), project.ID, UpdateEnvironmentRequest{ID: "nope", Name: new("x")}))
+
+	must(t, c.DeleteEnvironment(t.Context(), project.ID, firstID))
+	if _, err := c.GetEnvironment(t.Context(), project.ID, firstID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted environment: got %v", err)
+	}
+}

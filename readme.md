@@ -1,13 +1,130 @@
 # Litmus Chaos thin client
 
-Just a Litmus Chaos Control Plane thin client with minimal dependencies
+A small Go client for the [Litmus Chaos](https://litmuschaos.io) control plane, with
+no dependencies outside the standard library.
 
-If you're looking for the official thing, please check the [litmuschaos/litmusctl](https://github.com/litmuschaos/litmusctl) repository.
+It exists for the
+[Litmus Chaos Terraform provider](https://github.com/williamokano/terraform-provider-litmus-chaos),
+which needs project, member and user management without the many dependencies of the
+official tooling. For running experiments and managing infrastructure or probes, see
+[litmusctl](https://github.com/litmuschaos/litmusctl) and
+[litmus-go-sdk](https://github.com/litmuschaos/litmus-go-sdk).
 
-This repo is mainly for using on my Litmus Chaos terraform provider as the official client imports way too much stuff.
+It targets **Litmus 3.33.0** and needs **Go 1.27** or later.
 
-## Dependencies
+## Usage
 
-This project depends only on hasura-go-client, and it's transitive dependencies.
+```shell
+go get github.com/williamokano/litmus-chaos-thin-client
+```
 
-If in the future I'm feeling to... I'll remove it too and to plain graphql queries.
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	litmus "github.com/williamokano/litmus-chaos-thin-client"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client, err := litmus.New(ctx, "https://litmus.example.com", litmus.Credentials{Token: "..."})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	project, err := client.CreateProject(ctx, litmus.CreateProjectRequest{Name: "payments"})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	environment, err := client.CreateEnvironment(ctx, project.ID, litmus.CreateEnvironmentRequest{
+		Name: "staging",
+		Type: litmus.EnvironmentTypeNonProd,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(environment.ID)
+}
+```
+
+`Credentials` also takes a `Username` and `Password`, which are exchanged for a session
+token that expires. Prefer an API token for anything long-running.
+
+### Errors
+
+Errors reported by Litmus are `*litmus.APIError`, with the status, code and message.
+`errors.Is(err, litmus.ErrNotFound)` tells a missing user or environment apart.
+
+## What it covers
+
+| Area         | Operations                                                                                                  |
+|--------------|-------------------------------------------------------------------------------------------------------------|
+| Projects     | create, get, list, rename, delete                                                                           |
+| Members      | list, invite, change role, remove; accept, decline and list own invitations; leave                          |
+| Users        | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password |
+| Environments | create, get, list, update, delete                                                                           |
+
+Experiments, chaos infrastructure, probes, hubs and GitOps are not covered.
+
+### Litmus behaviour worth knowing
+
+- A user has to change their initial password before creating projects, the default
+  admin included.
+- Getting a project that does not exist answers a generic server error, so it cannot be
+  told apart with `ErrNotFound`.
+- Environment IDs are unique across all projects and stay taken after deletion. The
+  default ID comes from the name, so set `ID` when names can repeat.
+- Updating an environment that does not exist reports success.
+- Users cannot be deleted, only deactivated, and admins cannot edit their details.
+
+## Command line
+
+`cmd/litmus` runs single operations and prints JSON:
+
+```shell
+export LITMUS_CHAOS_HOST=http://localhost:1337
+export LITMUS_CHAOS_TOKEN=... # or LITMUS_CHAOS_USERNAME and LITMUS_CHAOS_PASSWORD
+
+go run ./cmd/litmus list-projects
+go run ./cmd/litmus create-environment -project-id "$ID" -name staging -type NON_PROD -tag team-a
+```
+
+## Upgrading from v0.3.0
+
+Every import changes to `github.com/williamokano/litmus-chaos-thin-client`, package
+`litmus`, and every call takes a `context.Context` first.
+
+| v0.3.0                                            | Now                                                   |
+|---------------------------------------------------|-------------------------------------------------------|
+| `client.NewClientFromCredentials(host, creds)`    | `litmus.New(ctx, host, creds)`                        |
+| `client.NewLitmusClient(host, token)`             | `litmus.New(ctx, host, litmus.Credentials{Token: …})` |
+| `client.LitmusClient`, `client.LitmusCredentials` | `litmus.Client`, `litmus.Credentials`                 |
+| `LITMUS_CHAOS_GRAPHQL_PATH`                       | `litmus.WithGraphQLPath(path)`                        |
+| `CreateProject(name)`                             | `CreateProject(ctx, CreateProjectRequest{Name: name})` |
+| `GetProjectById(id)`                              | `GetProject(ctx, id)`                                 |
+| `UpdateProjectName(id, name)`                     | `RenameProject(ctx, id, name)`, returns only an error |
+| `FetchUsers()`                                    | `ListUsers(ctx)`                                      |
+| `GetEnvironmentByID(project, id)`                 | `GetEnvironment(ctx, project, id)`                    |
+| `ListEnvironments(…)` returning a slice           | `ListEnvironments(ctx, …)` returning a page and total |
+| `UpdateEnvironmentRequest` with plain fields      | pointers: nil keeps the current value                 |
+
+## Development
+
+```shell
+make test              # unit tests
+make lint              # golangci-lint
+make up                # local Litmus on http://localhost:1337, needs Docker
+make test-integration  # every test, against that Litmus
+make down              # stop it and delete its data
+```
+
+Set `LITMUS_VERSION` to try another release, such as `LITMUS_VERSION=latest make up`.
+
+Releases are cut by running the *Release* workflow, which picks the version from the
+commit messages.
