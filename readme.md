@@ -69,8 +69,9 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 | Members      | list, invite, change role, remove; accept, decline and list own invitations; leave                          |
 | Users        | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password |
 | Environments | create, get, list, update, delete                                                                           |
+| Infrastructure | register, get, list, get the manifest of the agent, delete                                                 |
 
-Experiments, chaos infrastructure, probes, hubs and GitOps are not covered.
+Experiments, probes, hubs and GitOps are not covered.
 
 ### Litmus behaviour worth knowing
 
@@ -83,6 +84,8 @@ Experiments, chaos infrastructure, probes, hubs and GitOps are not covered.
 - Deleting a project leaves its environments behind, out of reach and with their IDs
   still taken. Delete the environments first.
 - Updating an environment that does not exist reports success.
+- Registering an infrastructure returns the manifest of its agent, with credentials.
+  Nothing runs until you apply it: `get-infrastructure-manifest … | kubectl apply -f -`.
 - Users cannot be deleted, only deactivated, and admins cannot edit their details.
 
 ## Command line

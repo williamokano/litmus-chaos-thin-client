@@ -18,6 +18,10 @@ const (
 	projectJSON     = `{"projectID":"p1","name":"demo","members":[` + memberJSON + `],"state":"active","createdAt":1798671754772}`
 	environmentJSON = `{"projectID":"p1","environmentID":"e1","name":"env","description":"d","tags":["a"],"type":"PROD",
 		"infraIDs":null,"isRemoved":false,"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
+	infrastructureJSON = `{"projectID":"p1","environmentID":"e1","infraID":"i1","name":"infra","description":"","tags":[],
+		"platformName":"Others","infraScope":"cluster","infraNamespace":"litmus","serviceAccount":"litmus","isInfraConfirmed":true,
+		"isActive":true,"version":"3.33.0","updateStatus":"NOT_REQUIRED","noOfExperiments":null,"noOfExperimentRuns":2,
+		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
 	done = `{"message":"successful"}`
 )
 
@@ -29,6 +33,11 @@ var (
 	environment = Environment{
 		Audit:     Audit{CreatedAt: created.CreatedAt, CreatedBy: UserRef{Username: "admin"}},
 		ProjectID: "p1", ID: "e1", Name: "env", Description: "d", Tags: []string{"a"}, Type: EnvironmentTypeProd,
+	}
+	infrastructure = Infrastructure{
+		Audit: environment.Audit, ProjectID: "p1", EnvironmentID: "e1", ID: "i1", Name: "infra", Tags: []string{},
+		PlatformName: "Others", Scope: InfrastructureScopeCluster, Namespace: "litmus", ServiceAccount: "litmus",
+		IsConfirmed: true, IsActive: true, Version: "3.33.0", UpdateStatus: UpdateNotRequired, ExperimentRuns: 2,
 	}
 )
 
@@ -207,6 +216,60 @@ var contracts = map[string]contract{
 		[]string{`{"data":{"deleteEnvironment":"ok"}}`},
 		[]string{`deleteEnvironment {"environmentID":"e1","projectID":"p1"}`}, nil,
 	},
+
+	"RegisterInfrastructure": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.RegisterInfrastructure(ctx, "p1", RegisterInfrastructureRequest{
+				Name: "infra", EnvironmentID: "e1", Scope: InfrastructureScopeCluster,
+			})
+		},
+		[]string{`{"data":{"registerInfra":{"infraID":"i1","name":"infra","token":"t","manifest":"---"}}}`},
+		[]string{`registerInfra {"projectID":"p1","request":{"name":"infra","environmentID":"e1","infraScope":"cluster","description":"",` +
+			`"platformName":"Others","infraNamespace":"litmus","infraNsExists":false,"serviceAccount":"litmus","infraSaExists":false,` +
+			`"skipSsl":false,"infrastructureType":"Kubernetes"}}`},
+		&InfrastructureRegistration{ID: "i1", Name: "infra", Token: "t", Manifest: "---"},
+	},
+	"RegisterInfrastructure with options": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.RegisterInfrastructure(ctx, "p1", RegisterInfrastructureRequest{
+				Name: "infra", EnvironmentID: "e1", Scope: InfrastructureScopeNamespace, Description: "d", Tags: []string{"a"},
+				PlatformName: "AWS", Namespace: "ns", NamespaceExists: true, ServiceAccount: "sa", ServiceAccountExists: true,
+				SkipTLSVerify: true, NodeSelector: "a=b", Tolerations: []Toleration{{Key: "k", Operator: "Exists", Seconds: new(0)}},
+			})
+		},
+		[]string{`{"data":{"registerInfra":{}}}`},
+		[]string{`registerInfra {"projectID":"p1","request":{"name":"infra","environmentID":"e1","infraScope":"namespace","description":"d","tags":["a"],` +
+			`"platformName":"AWS","infraNamespace":"ns","infraNsExists":true,"serviceAccount":"sa","infraSaExists":true,"skipSsl":true,` +
+			`"nodeSelector":"a=b","tolerations":[{"key":"k","operator":"Exists","tolerationSeconds":0}],"infrastructureType":"Kubernetes"}}`},
+		&InfrastructureRegistration{},
+	},
+	"GetInfrastructure": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetInfrastructure(ctx, "p1", "i1") },
+		[]string{`{"data":{"listInfras":{"totalNoOfInfras":1,"infras":[` + infrastructureJSON + `]}}}`},
+		[]string{`listInfras {"projectID":"p1","request":{"infraIDs":["i1"]}}`}, &infrastructure,
+	},
+	"ListInfrastructures": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.ListInfrastructures(ctx, "p1", ListInfrastructuresRequest{
+				EnvironmentIDs: []string{"e1"}, Filter: &InfrastructureFilter{IsActive: new(false)},
+			})
+		},
+		[]string{`{"data":{"listInfras":{"totalNoOfInfras":3,"infras":[` + infrastructureJSON + `]}}}`},
+		[]string{`listInfras {"projectID":"p1","request":{"environmentIDs":["e1"],"filter":{"isActive":false}}}`},
+		&InfrastructureList{Infrastructures: []Infrastructure{infrastructure}, Total: 3},
+	},
+	"GetInfrastructureManifest": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetInfrastructureManifest(ctx, "p1", "i1") },
+		[]string{`{"data":{"getInfraManifest":"---"}}`}, []string{`getInfraManifest {"infraID":"i1","projectID":"p1"}`}, "---",
+	},
+	"DeleteInfrastructure": {
+		action(func(ctx context.Context, c *Client) error { return c.DeleteInfrastructure(ctx, "p1", "i1") }),
+		[]string{`{"data":{"deleteInfra":"ok"}}`}, []string{`deleteInfra {"infraID":"i1","projectID":"p1"}`}, nil,
+	},
+	"ServerVersion": {
+		func(ctx context.Context, c *Client) (any, error) { return c.ServerVersion(ctx) },
+		[]string{`{"data":{"getServerVersion":{"value":"3.33.0"}}}`}, []string{`getServerVersion null`}, "3.33.0",
+	},
 }
 
 func (r request) summary(t *testing.T) string {
@@ -223,8 +286,8 @@ func (r request) summary(t *testing.T) string {
 	}
 	// The field is the first word of the selection: "query (...) { field(...".
 	_, selection, _ := strings.Cut(body.Query, "{")
-	field, _, _ := strings.Cut(strings.TrimSpace(selection), "(")
-	return field + " " + string(body.Variables)
+	selection = strings.TrimSpace(selection)
+	return selection[:strings.IndexAny(selection, " (")] + " " + string(body.Variables)
 }
 
 func TestContracts(t *testing.T) {
@@ -313,6 +376,11 @@ func TestMissingArguments(t *testing.T) {
 	fails("ListEnvironments", second(client.ListEnvironments(ctx, "", ListEnvironmentsRequest{})))
 	fails("UpdateEnvironment", client.UpdateEnvironment(ctx, "p", UpdateEnvironmentRequest{}))
 	fails("DeleteEnvironment", client.DeleteEnvironment(ctx, "", "e"))
+	fails("RegisterInfrastructure", second(client.RegisterInfrastructure(ctx, "p", RegisterInfrastructureRequest{Name: "n", EnvironmentID: "e"})))
+	fails("GetInfrastructure", second(client.GetInfrastructure(ctx, "p", "")))
+	fails("ListInfrastructures", second(client.ListInfrastructures(ctx, "", ListInfrastructuresRequest{})))
+	fails("GetInfrastructureManifest", second(client.GetInfrastructureManifest(ctx, "p", "")))
+	fails("DeleteInfrastructure", client.DeleteInfrastructure(ctx, "p", ""))
 
 	if len(fake.all) != 0 {
 		t.Errorf("requests were sent: %+v", fake.all)

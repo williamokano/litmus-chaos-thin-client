@@ -28,10 +28,11 @@ func (l *stringList) Set(value string) error {
 }
 
 type options struct {
-	projectID, environmentID, username string
-	name, description, kind            string
-	tags                               stringList
-	set                                map[string]bool
+	projectID, environmentID, infrastructureID string
+	username, name, description, kind          string
+	scope, namespace, serviceAccount           string
+	tags                                       stringList
+	set                                        map[string]bool
 }
 
 // changed returns a pointer to value if the flag was given, and nil otherwise.
@@ -94,6 +95,29 @@ var commands = map[string]command{
 	"delete-environment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return nil, c.DeleteEnvironment(ctx, o.projectID, o.environmentID)
 	},
+	"list-infrastructures": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListInfrastructures(ctx, o.projectID, litmus.ListInfrastructuresRequest{Filter: &litmus.InfrastructureFilter{
+			Name: o.name, Description: o.description, Scope: litmus.InfrastructureScope(o.scope), Tags: o.tags,
+		}})
+	},
+	"get-infrastructure": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetInfrastructure(ctx, o.projectID, o.infrastructureID)
+	},
+	"register-infrastructure": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.RegisterInfrastructure(ctx, o.projectID, litmus.RegisterInfrastructureRequest{
+			Name: o.name, EnvironmentID: o.environmentID, Scope: litmus.InfrastructureScope(o.scope),
+			Description: o.description, Tags: o.tags, Namespace: o.namespace, ServiceAccount: o.serviceAccount,
+		})
+	},
+	"get-infrastructure-manifest": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetInfrastructureManifest(ctx, o.projectID, o.infrastructureID)
+	},
+	"delete-infrastructure": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteInfrastructure(ctx, o.projectID, o.infrastructureID)
+	},
+	"server-version": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return c.ServerVersion(ctx)
+	},
 }
 
 func main() {
@@ -126,10 +150,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	token := flags.String("token", "", "API token (LITMUS_CHAOS_TOKEN, or LITMUS_CHAOS_USERNAME and LITMUS_CHAOS_PASSWORD)")
 	flags.StringVar(&o.projectID, "project-id", "", "project ID")
 	flags.StringVar(&o.environmentID, "environment-id", "", "environment ID")
+	flags.StringVar(&o.infrastructureID, "infrastructure-id", "", "infrastructure ID")
 	flags.StringVar(&o.username, "username", "", "username to find")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")
 	flags.StringVar(&o.description, "description", "", "description to set or filter by")
 	flags.StringVar(&o.kind, "type", "", "environment type: PROD or NON_PROD")
+	flags.StringVar(&o.scope, "scope", "", "infrastructure scope: cluster or namespace")
+	flags.StringVar(&o.namespace, "namespace", "", "namespace to install the agent in")
+	flags.StringVar(&o.serviceAccount, "service-account", "", "service account of the agent")
 	flags.Var(&o.tags, "tag", "tag; repeat for more")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -150,6 +178,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	result, err := execute(ctx, client, o)
 	if err != nil || result == nil {
+		return err
+	}
+	// Manifests are meant for other programs, such as kubectl.
+	if text, ok := result.(string); ok {
+		_, err := fmt.Fprintln(out, text)
 		return err
 	}
 	encoder := json.NewEncoder(out)
