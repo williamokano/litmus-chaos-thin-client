@@ -129,8 +129,11 @@ type InfrastructureList struct {
 
 // RegisterInfrastructure adds an infrastructure to an environment. It becomes
 // active once the returned manifest is applied to the cluster and its agent
-// connects back, at the CHAOS_GRAPHQL_ENDPOINT configured in the server or, if that
-// is empty, at the host given to [New].
+// connects back.
+//
+// Agents connect to the address in the CHAOS_GRAPH_QL_ENDPOINT variable of the GraphQL
+// server, which by default only works in the cluster that runs Litmus. If the variable
+// is empty, they use the host given to [New].
 func (c *Client) RegisterInfrastructure(ctx context.Context, projectID string, request RegisterInfrastructureRequest) (*InfrastructureRegistration, error) {
 	err := require("project ID", projectID, "infrastructure name", request.Name,
 		"environment ID", request.EnvironmentID, "scope", string(request.Scope))

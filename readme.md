@@ -86,6 +86,9 @@ Experiments, probes, hubs and GitOps are not covered.
 - Updating an environment that does not exist reports success.
 - Registering an infrastructure returns the manifest of its agent, with credentials.
   Nothing runs until you apply it: `get-infrastructure-manifest … | kubectl apply -f -`.
+- Agents only find the control plane from its own cluster, unless the
+  `CHAOS_GRAPH_QL_ENDPOINT` variable of the GraphQL server has an address they can reach,
+  such as `https://litmus.example.com/api`.
 - Users cannot be deleted, only deactivated, and admins cannot edit their details.
 
 ## Command line
