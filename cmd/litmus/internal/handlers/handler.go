@@ -1,5 +1,5 @@
-// Package handlers implements the commands of the litmus command, in one file per file of
-// the client.
+// Package handlers implements the commands of the litmus command. Each one is in the file
+// named after the one of the client that has the method it calls.
 package handlers
 
 import (
@@ -12,7 +12,8 @@ import (
 // show in the process list.
 const newPassword = "LITMUS_CHAOS_NEW_PASSWORD"
 
-// Handler runs a command. Its result is printed, unless it is nil.
+// Handler runs a command. Its result is printed, unless it is nil: a string as is, the
+// events of [litmus.Client.WatchInfrastructures] one per line, and the rest as indented JSON.
 type Handler func(context.Context, *litmus.Client, Options) (any, error)
 
 // Options are the values of the flags. Every command reads the ones it needs.

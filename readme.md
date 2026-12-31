@@ -205,7 +205,10 @@ well-known Go clients are laid out the same way:
 
 The command line is separate. `cmd/litmus/main.go` maps each command to its handler, and
 `cmd/litmus/internal/handlers` implements them, in files named after those of the client.
-To add a command, write a `Handler` there and add it to the map.
+
+To add a command, write a `Handler` there, add it to the map, and add a case to
+`TestCommands` in `main_test.go`, which fails for commands without one. A new flag needs a
+field in `handlers.Options` and a line in `flags.go`.
 
 ## Development
 
