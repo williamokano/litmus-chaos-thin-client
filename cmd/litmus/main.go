@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"os/signal"
 	"slices"
@@ -41,6 +42,8 @@ type options struct {
 	userID, email, role                        string
 	hubID, category                            string
 	repository, secret, fault                  string
+	pod, faultPod, runnerPod, faultNamespace   string
+	group, version, resource                   string
 	days                                       int
 	url, branch, auth, sshKeyFile              string
 	tags                                       stringList
@@ -284,6 +287,23 @@ var commands = map[string]command{
 	"list-probe-results": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListProbeResults(ctx, o.projectID, o.runID, o.fault)
 	},
+	"watch-infrastructures": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.WatchInfrastructures(ctx, o.projectID), nil
+	},
+	"get-pod-logs": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetPodLogs(ctx, litmus.PodLogsRequest{
+			InfrastructureID: o.infrastructureID, RunID: o.runID, Pod: o.pod, Namespace: o.namespace, StepType: o.kind,
+			FaultPod: o.faultPod, RunnerPod: o.runnerPod, FaultNamespace: o.faultNamespace,
+		})
+	},
+	"list-namespaces": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListNamespaces(ctx, o.infrastructureID)
+	},
+	"list-kubernetes-objects": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListKubernetesObjects(ctx, o.infrastructureID, o.namespace, litmus.KubernetesResource{
+			Group: o.group, Version: o.version, Resource: o.resource,
+		})
+	},
 	"list-environments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListEnvironments(ctx, o.projectID, litmus.ListEnvironmentsRequest{Filter: &litmus.EnvironmentFilter{
 			Name: o.name, Description: o.description, Type: litmus.EnvironmentType(o.kind), Tags: o.tags,
@@ -456,6 +476,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.category, "category", "", "category of a fault, as printed by list-faults")
 	flags.StringVar(&o.fault, "fault", "", "name of a fault in the manifest of the experiment")
 	flags.IntVar(&o.days, "days", 30, "days until a token expires")
+	flags.StringVar(&o.pod, "pod", "", "pod of a step of an experiment run")
+	flags.StringVar(&o.faultPod, "fault-pod", "", "pod that injects the fault")
+	flags.StringVar(&o.runnerPod, "runner-pod", "", "pod that runs the fault")
+	flags.StringVar(&o.faultNamespace, "fault-namespace", "", "namespace of the fault pod and the runner pod")
+	flags.StringVar(&o.group, "group", "", "API group of Kubernetes objects, such as apps; empty for pods")
+	flags.StringVar(&o.version, "version", "v1", "API version of Kubernetes objects")
+	flags.StringVar(&o.resource, "resource", "", "type of Kubernetes objects, such as pods or deployments")
 	flags.StringVar(&o.repository, "repository", "", "account in the image registry")
 	flags.StringVar(&o.secret, "secret", "", "pull secret of a private image registry")
 	flags.StringVar(&o.url, "url", "", "URL of a git repository or, for a remote hub, of a zip file")
@@ -466,7 +493,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.role, "role", "", "role in the project (Owner, Executor or Viewer) or, to create a user, admin or user")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")
 	flags.StringVar(&o.description, "description", "", "description to set or filter by")
-	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD), probe type (httpProbe, cmdProbe, promProbe or k8sProbe), schedule type (CRON or NON_CRON) or image registry type (public or private)")
+	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD), probe type (httpProbe, cmdProbe, promProbe or k8sProbe), schedule type (CRON or NON_CRON), step type (such as ChaosEngine) or image registry type (public or private)")
 	flags.StringVar(&o.experimentID, "experiment-id", "", "experiment ID")
 	flags.StringVar(&o.runID, "run-id", "", "experiment run ID")
 	flags.StringVar(&o.notifyID, "notify-id", "", "notify ID, as printed by run-experiment")
@@ -503,6 +530,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	encoder := json.NewEncoder(out)
+	if events, ok := result.(iter.Seq2[litmus.InfrastructureEvent, error]); ok {
+		for event, err := range events {
+			if ctx.Err() != nil {
+				return nil // stopped with Ctrl+C
+			}
+			if err != nil {
+				return err
+			}
+			if err := encoder.Encode(event); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(result)
 }

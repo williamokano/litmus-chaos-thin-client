@@ -75,6 +75,7 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 | Image registry | get, update                                                                                                                  |
 | Probes         | create, get, list, update, delete, get the manifest; get their history, and their results in a run                           |
 | Experiments    | create, get, list, update, run, pause and resume a schedule, delete                                                          |
+| Live           | watch infrastructures connect and disconnect; read the logs of a run; list the namespaces and objects of a cluster           |
 | Runs           | get, find by notify ID, list, stop, delete                                                                                   |
 
 Compared with
@@ -108,6 +109,9 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 - Two API tokens with the same lifetime that a user creates within the same second are
   the same token, so deleting one revokes both. The login session counts as a one-day
   token.
+- Logs, namespaces and objects come from the agent of an infrastructure, so it has to be
+  connected. When an agent fails to get them it does not answer, and the client gives up
+  after the timeout of its HTTP client, 30 seconds by default.
 - GitOps cannot be enabled on Litmus 3.33.0, which fails with "is a directory"
   ([litmus#5602](https://github.com/litmuschaos/litmus/issues/5602)). The client was
   tested with 3.28.0, where it works.
@@ -147,6 +151,8 @@ unset LITMUS_CHAOS_NEW_PASSWORD
 ```
 
 `delete-token` reads the token to delete from `LITMUS_CHAOS_OLD_TOKEN`.
+
+`watch-infrastructures` prints an event per line until Ctrl+C.
 
 The secrets for private git repositories come from `LITMUS_CHAOS_GIT_TOKEN`,
 `LITMUS_CHAOS_GIT_PASSWORD` or the file in `-ssh-key-file`, depending on `-auth`.
@@ -199,7 +205,8 @@ Set `LITMUS_VERSION` to try another release, or `ci` for the development version
 
 Tests come in three layers, from fastest to closest to reality:
 
-1. **Unit** (`client_test.go`): transport, errors, options and edge cases.
+1. **Unit** (`client_test.go`, `live_test.go`): transport, WebSocket, errors, options and
+   edge cases.
 2. **Contract** (`contract_test.go`): the exact requests and results of every operation,
    and that every failure reaches the caller. An operation without one fails the tests.
 3. **Integration** (`integration_test.go`): whole scenarios against a real Litmus,

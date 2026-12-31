@@ -98,6 +98,9 @@ type contract struct {
 	want     any
 }
 
+// live has the operations that use a WebSocket, which have tests of their own.
+var live = map[string]bool{"WatchInfrastructures": true, "GetPodLogs": true, "ListNamespaces": true, "ListKubernetesObjects": true}
+
 // action adapts operations that return only an error.
 func action(call func(context.Context, *Client) error) func(context.Context, *Client) (any, error) {
 	return func(ctx context.Context, c *Client) (any, error) { return nil, call(ctx, c) }
@@ -638,7 +641,7 @@ func (r request) summary(t *testing.T) string {
 func TestContracts(t *testing.T) {
 	// Every exported operation needs a contract.
 	for method := range reflect.TypeFor[*Client]().Methods() {
-		if _, ok := contracts[method.Name]; !ok {
+		if _, ok := contracts[method.Name]; !ok && !live[method.Name] {
 			t.Errorf("%s has no contract", method.Name)
 		}
 	}
@@ -759,6 +762,12 @@ func TestMissingArguments(t *testing.T) {
 	fails("GetExperimentRunStats", second(client.GetExperimentRunStats(ctx, "")))
 	fails("GetInfrastructureStats", second(client.GetInfrastructureStats(ctx, "")))
 	fails("GetAgentVersions", second(client.GetAgentVersions(ctx, "")))
+	for _, err := range client.WatchInfrastructures(ctx, "") {
+		fails("WatchInfrastructures", err)
+	}
+	fails("GetPodLogs", second(client.GetPodLogs(ctx, PodLogsRequest{InfrastructureID: "i", RunID: "r", Pod: "p"})))
+	fails("ListNamespaces", second(client.ListNamespaces(ctx, "")))
+	fails("ListKubernetesObjects", second(client.ListKubernetesObjects(ctx, "i", "n", KubernetesResource{Version: "v1"})))
 	fails("RegisterInfrastructure", second(client.RegisterInfrastructure(ctx, "p", RegisterInfrastructureRequest{Name: "n", EnvironmentID: "e"})))
 	fails("GetInfrastructure", second(client.GetInfrastructure(ctx, "p", "")))
 	fails("ListInfrastructures", second(client.ListInfrastructures(ctx, "", ListInfrastructuresRequest{})))

@@ -4,6 +4,7 @@ package litmus
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -955,5 +956,80 @@ func TestIntegrationImageRegistry(t *testing.T) {
 	must(t, err)
 	if updated.ID != registry.ID || updated.Spec != want {
 		t.Errorf("registry = %+v", updated)
+	}
+}
+
+func TestIntegrationLive(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+	environment := newEnvironment(t, c, project)
+	defer func() { must(t, c.DeleteEnvironment(t.Context(), project.ID, environment.ID)) }()
+
+	events := make(chan InfrastructureEvent, 10)
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	go func() {
+		defer close(events)
+		for event, err := range c.WatchInfrastructures(ctx, project.ID) {
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					t.Error(err)
+				}
+				return
+			}
+			events <- event
+		}
+	}()
+	time.Sleep(200 * time.Millisecond) // the server does not tell when it starts to watch
+
+	registration, err := c.RegisterInfrastructure(t.Context(), project.ID, RegisterInfrastructureRequest{
+		Name: "infra", EnvironmentID: environment.ID, Scope: InfrastructureScopeCluster,
+	})
+	must(t, err)
+	logs := PodLogsRequest{InfrastructureID: registration.ID, RunID: "r", Pod: "step", Namespace: "litmus", StepType: "ChaosEngine"}
+	pods := KubernetesResource{Version: "v1", Resource: "pods"}
+	for name, err := range map[string]error{
+		"logs":       second(c.GetPodLogs(t.Context(), logs)),
+		"namespaces": second(c.ListNamespaces(t.Context(), registration.ID)),
+		"objects":    second(c.ListKubernetesObjects(t.Context(), registration.ID, "default", pods)),
+	} {
+		if !errors.Is(err, ErrNotConnected) {
+			t.Errorf("%s without an agent: got %v", name, err)
+		}
+	}
+
+	agent := connectAgent(t, c, project.ID, registration)
+	for _, want := range []string{"New Infra", "Infra Live"} {
+		if event := <-events; event.Name != want || event.ID == "" || event.Infrastructure.ID != registration.ID {
+			t.Errorf("event = %+v, want %s", event, want)
+		}
+	}
+	stop()
+	if event, open := <-events; open {
+		t.Errorf("unexpected event %+v", event)
+	}
+
+	go agent.answer("logs", "podLog", "PodLog", map[string]any{
+		"experimentRunID": "r", "podName": "step", "podType": "ChaosEngine", "log": `{"mainLogs":"a\\nb","chaosLogs":{"fault":"c"}}`,
+	})
+	gotLogs, err := c.GetPodLogs(t.Context(), logs)
+	must(t, err)
+	if want := (&PodLogs{Step: "a\nb", Fault: map[string]string{"fault": "c"}}); !reflect.DeepEqual(gotLogs, want) {
+		t.Errorf("logs = %+v", gotLogs)
+	}
+	go agent.answer("namespace", "kubeNamespace", "KubeNamespaceData", map[string]any{"kubeNamespace": `[{"name":"default"}]`})
+	namespaces, err := c.ListNamespaces(t.Context(), registration.ID)
+	must(t, err)
+	if !reflect.DeepEqual(namespaces, []string{"default"}) {
+		t.Errorf("namespaces = %v", namespaces)
+	}
+	go agent.answer("kubeobject", "kubeObj", "KubeObjectData", map[string]any{
+		"kubeObj": `{"namespace":"litmus","data":[{"name":"web","labels":["app=web"]}]}`,
+	})
+	objects, err := c.ListKubernetesObjects(t.Context(), registration.ID, "default", pods)
+	must(t, err)
+	if !reflect.DeepEqual(objects, []KubernetesObject{{"web", []string{"app=web"}}}) {
+		t.Errorf("objects = %+v", objects)
 	}
 }

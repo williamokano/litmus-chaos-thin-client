@@ -81,6 +81,18 @@ func newGraphQLError(status int, errs []graphQLError) error {
 	return &APIError{StatusCode: status, Message: strings.Join(messages, "; ")}
 }
 
+// newSubscriptionError reads the errors that end a subscription, a list or a single one
+// depending on what failed.
+func newSubscriptionError(raw []byte) error {
+	var errs []graphQLError
+	if json.Unmarshal(raw, &errs) != nil {
+		var one graphQLError
+		_ = json.Unmarshal(raw, &one)
+		errs = append(errs, one)
+	}
+	return newGraphQLError(http.StatusOK, errs)
+}
+
 // require takes name, value pairs and fails on the first empty value.
 func require(pairs ...string) error {
 	for i := 0; i < len(pairs); i += 2 {

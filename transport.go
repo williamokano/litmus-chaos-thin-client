@@ -35,20 +35,25 @@ func (c *Client) rest[T any](ctx context.Context, method, path string, body any)
 
 // graphql runs a document and decodes the given top-level field of its result into T.
 func (c *Client) graphql[T any](ctx context.Context, field, document string, variables map[string]any) (T, error) {
-	var out T
 	status, raw, err := c.send(ctx, http.MethodPost, c.graphQLPath, map[string]any{
 		"query":     document,
 		"variables": variables,
 	})
 	if err != nil {
-		return out, err
+		var none T
+		return none, err
 	}
+	return decodeGraphQL[T](field, status, raw)
+}
 
+// decodeGraphQL decodes a top-level field of a GraphQL result into T.
+func decodeGraphQL[T any](field string, status int, raw []byte) (T, error) {
+	var out T
 	var result struct {
 		Data   map[string]json.RawMessage `json:"data"`
 		Errors []graphQLError             `json:"errors"`
 	}
-	err = json.Unmarshal(raw, &result)
+	err := json.Unmarshal(raw, &result)
 	// Failed validation answers 422 with a regular GraphQL error body.
 	if len(result.Errors) > 0 {
 		return out, newGraphQLError(status, result.Errors)
