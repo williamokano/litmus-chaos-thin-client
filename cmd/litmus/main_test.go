@@ -153,8 +153,8 @@ func TestCommands(t *testing.T) {
 			`GET /auth/get_project_role/p`, false,
 		},
 		"leave-project": {
-			data, "-project-id p",
-			`GET /auth/get_project_role/p, then POST /auth/leave_project {"projectID":"p"}`, true,
+			`{"role":"Owner"}`, "-project-id p",
+			`GET /auth/get_project_role/p, then POST /auth/leave_project {"projectID":"p","role":"Owner"}`, true,
 		},
 		"list-invitable-users": {
 			list, "-project-id p",
@@ -488,6 +488,12 @@ func TestTextIsPrintedRaw(t *testing.T) {
 		"get-infrastructure-manifest", "-project-id", "p", "-infrastructure-id", "i")
 	if err != nil || output != "a: \"b\"\n---\n" {
 		t.Errorf("output = %q, error = %v", output, err)
+	}
+	for role, want := range map[string]string{"Owner": "Owner\n", "N/A": "\n"} {
+		output, _, err := execute(t, `{"role":"`+role+`"}`, "get-project-role", "-project-id", "p")
+		if err != nil || output != want {
+			t.Errorf("role %s: output = %q, error = %v", role, output, err)
+		}
 	}
 }
 

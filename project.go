@@ -91,7 +91,8 @@ func (c *Client) CreateProject(ctx context.Context, request CreateProjectRequest
 	return &res.Data, nil
 }
 
-// GetProject returns a project by ID.
+// GetProject returns a project by ID. Its error for a project that does not exist does not
+// match [ErrNotFound]; use [Client.GetProjectRole] to tell.
 func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, error) {
 	if err := require("project ID", projectID); err != nil {
 		return nil, err
