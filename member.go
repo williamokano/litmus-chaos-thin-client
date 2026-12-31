@@ -148,7 +148,10 @@ func (c *Client) GetProjectRole(ctx context.Context, projectID string) (MemberRo
 	if err != nil {
 		return "", fmt.Errorf("get role in project %s: %w", projectID, err)
 	}
-	if res.Role == "N/A" { // what the server calls not being a member
+	switch res.Role {
+	case "":
+		return "", fmt.Errorf("get role in project %s: the server did not return a role", projectID)
+	case "N/A": // the answer without an accepted invitation
 		return "", nil
 	}
 	return res.Role, nil

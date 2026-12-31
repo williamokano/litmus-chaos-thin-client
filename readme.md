@@ -90,7 +90,7 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 - Getting a project that does not exist never answers `ErrNotFound`. Admins get a generic
   server error, and other users the same "unauthorized" as for a project they are not a
   member of. `GetProjectRole` can tell, for any user: it answers `ErrNotFound` for a
-  missing project, and an empty role for one the user is not a member of.
+  missing project, and an empty role for one the user has not joined, even if invited.
 - In the list of members, the username of whoever created the project is their display
   name, which is empty for the default admin. Rely on the user ID.
 - Environment IDs are unique across all projects. The default ID comes from the name,

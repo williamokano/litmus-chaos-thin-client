@@ -383,6 +383,22 @@ func TestHubContentNotFound(t *testing.T) {
 	}
 }
 
+// Taking it for not being a member would let the last owner leave.
+func TestAnswerWithoutRole(t *testing.T) {
+	for name, call := range map[string]func(*Client) error{
+		"GetProjectRole": func(c *Client) error { return second(c.GetProjectRole(t.Context(), "p")) },
+		"LeaveProject":   func(c *Client) error { return c.LeaveProject(t.Context(), "p") },
+	} {
+		client, fake := serve(t, http.StatusOK, `{"data":{"role":"Owner"}}`)
+		if err := call(client); err == nil || !strings.Contains(err.Error(), "did not return a role") {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if len(fake.all) != 1 {
+			t.Errorf("%s: requests = %+v", name, fake.all)
+		}
+	}
+}
+
 func TestTokenWithoutUser(t *testing.T) {
 	for name, token := range map[string]string{
 		"not a JWT": "opaque", "not base64": "e30.?.x", "not JSON": "e30.eA.x", "no user": "e30.e30.x", "two parts": "e30.eyJ1aWQiOiJ1MSJ9",

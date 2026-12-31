@@ -721,6 +721,7 @@ func TestMissingArguments(t *testing.T) {
 	fails("RemoveMember", client.RemoveMember(ctx, "p", ""))
 	fails("AcceptInvitation", client.AcceptInvitation(ctx, ""))
 	fails("DeclineInvitation", client.DeclineInvitation(ctx, ""))
+	fails("GetProjectRole", second(client.GetProjectRole(ctx, "")))
 	fails("LeaveProject", client.LeaveProject(ctx, ""))
 	fails("CreateUser", second(client.CreateUser(ctx, CreateUserRequest{Username: "u", Password: "p"})))
 	fails("GetUser", second(client.GetUser(ctx, "")))
