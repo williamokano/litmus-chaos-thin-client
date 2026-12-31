@@ -29,8 +29,9 @@ func execute(t *testing.T, response string, args ...string) (output, request str
 
 func TestCommands(t *testing.T) {
 	const (
-		data        = `{"data":{"id":"x","projectID":"x"},"userID":"x"}`
-		environment = `{"data":{"getEnvironment":{},"createEnvironment":{},"listEnvironments":{},"updateEnvironment":"","deleteEnvironment":""}}`
+		data           = `{"data":{"id":"x","projectID":"x"},"userID":"x"}`
+		environment    = `{"data":{"getEnvironment":{},"createEnvironment":{},"listEnvironments":{},"updateEnvironment":"","deleteEnvironment":""}}`
+		infrastructure = `{"data":{"listInfras":{"infras":[{}]},"registerInfra":{},"getInfraManifest":"---","deleteInfra":"","getServerVersion":{"value":"3"}}}`
 	)
 	for name, test := range map[string]struct {
 		response string
@@ -57,6 +58,16 @@ func TestCommands(t *testing.T) {
 			`"request":{"environmentID":"e","description":""}`, true,
 		},
 		"delete-environment": {environment, []string{"-project-id", "p", "-environment-id", "e"}, "deleteEnvironment", true},
+
+		"list-infrastructures": {infrastructure, []string{"-project-id", "p", "-scope", "cluster"}, `"filter":{"infraScope":"cluster"}`, false},
+		"get-infrastructure":   {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, `"infraIDs":["i"]`, false},
+		"register-infrastructure": {
+			infrastructure, []string{"-project-id", "p", "-environment-id", "e", "-name", "n", "-scope", "namespace", "-namespace", "ns"},
+			`"infraNamespace":"ns"`, false,
+		},
+		"get-infrastructure-manifest": {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, `"infraID":"i"`, false},
+		"delete-infrastructure":       {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, "deleteInfra", true},
+		"server-version":              {infrastructure, nil, "getServerVersion", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			output, request, err := execute(t, test.response, append([]string{name}, test.args...)...)
@@ -84,6 +95,14 @@ var untested = func() map[string]bool {
 	}
 	return names
 }()
+
+func TestTextIsPrintedRaw(t *testing.T) {
+	output, _, err := execute(t, `{"data":{"getInfraManifest":"a: \"b\"\n---"}}`,
+		"get-infrastructure-manifest", "-project-id", "p", "-infrastructure-id", "i")
+	if err != nil || output != "a: \"b\"\n---\n" {
+		t.Errorf("output = %q, error = %v", output, err)
+	}
+}
 
 func TestUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{

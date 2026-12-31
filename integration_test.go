@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -328,6 +329,78 @@ func TestIntegrationPermissions(t *testing.T) {
 	}
 	if err := c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleViewer); !hasStatus(err, http.StatusBadRequest) {
 		t.Errorf("invite a member again: got %v", err)
+	}
+}
+
+func newEnvironment(t *testing.T, c *Client, project *Project) *Environment {
+	t.Helper()
+	environment, err := c.CreateEnvironment(t.Context(), project.ID, CreateEnvironmentRequest{Name: rand.Text(), Type: EnvironmentTypeNonProd})
+	must(t, err)
+	return environment
+}
+
+func TestIntegrationInfrastructures(t *testing.T) {
+	c := admin(t)
+	version, err := c.ServerVersion(t.Context())
+	must(t, err)
+	if version == "" {
+		t.Error("server version is empty")
+	}
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+	environment := newEnvironment(t, c, project)
+	defer func() { must(t, c.DeleteEnvironment(t.Context(), project.ID, environment.ID)) }()
+
+	registration, err := c.RegisterInfrastructure(t.Context(), project.ID, RegisterInfrastructureRequest{
+		Name: "first", EnvironmentID: environment.ID, Scope: InfrastructureScopeNamespace, Namespace: "chaos", Tags: []string{"a"},
+		NodeSelector: "disk=ssd", Tolerations: []Toleration{{Key: "chaos", Operator: "Exists", Effect: "NoSchedule", Seconds: new(5)}},
+	})
+	must(t, err)
+	if registration.Token == "" || !strings.Contains(registration.Manifest, registration.ID) || !strings.Contains(registration.Manifest, "namespace: chaos") {
+		t.Errorf("registration = %+v", registration)
+	}
+	_, err = c.RegisterInfrastructure(t.Context(), project.ID, RegisterInfrastructureRequest{
+		Name: "second", EnvironmentID: environment.ID, Scope: InfrastructureScopeCluster,
+	})
+	must(t, err)
+
+	manifest, err := c.GetInfrastructureManifest(t.Context(), project.ID, registration.ID)
+	must(t, err)
+	if !strings.Contains(manifest, registration.ID) {
+		t.Error("manifest does not mention the infrastructure")
+	}
+	infrastructure, err := c.GetInfrastructure(t.Context(), project.ID, registration.ID)
+	must(t, err)
+	if infrastructure.Name != "first" || infrastructure.Namespace != "chaos" || infrastructure.ServiceAccount != "litmus" ||
+		infrastructure.EnvironmentID != environment.ID || infrastructure.IsActive || infrastructure.CreatedAt.IsZero() {
+		t.Errorf("infrastructure = %+v", infrastructure)
+	}
+
+	for name, test := range map[string]struct {
+		request ListInfrastructuresRequest
+		total   int
+		length  int
+	}{
+		"all":         {ListInfrastructuresRequest{}, 2, 2},
+		"page":        {ListInfrastructuresRequest{Pagination: &Pagination{Limit: 1}}, 2, 1},
+		"environment": {ListInfrastructuresRequest{EnvironmentIDs: []string{environment.ID}}, 2, 2},
+		"scope":       {ListInfrastructuresRequest{Filter: &InfrastructureFilter{Scope: InfrastructureScopeCluster}}, 1, 1},
+		"name, tags":  {ListInfrastructuresRequest{Filter: &InfrastructureFilter{Name: "FIR", Tags: []string{"a"}}}, 1, 1},
+		"active":      {ListInfrastructuresRequest{Filter: &InfrastructureFilter{IsActive: new(true)}}, 0, 0},
+	} {
+		list, err := c.ListInfrastructures(t.Context(), project.ID, test.request)
+		must(t, err)
+		if list.Total != test.total || len(list.Infrastructures) != test.length {
+			t.Errorf("%s: list = %+v", name, list)
+		}
+	}
+
+	must(t, c.DeleteInfrastructure(t.Context(), project.ID, registration.ID))
+	if _, err := c.GetInfrastructure(t.Context(), project.ID, registration.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted infrastructure: got %v", err)
+	}
+	if err := c.DeleteInfrastructure(t.Context(), project.ID, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing infrastructure: got %v", err)
 	}
 }
 

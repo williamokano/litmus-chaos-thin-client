@@ -85,6 +85,8 @@ func (c *Client) send(ctx context.Context, method, path string, body any) (int, 
 		return 0, nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	// Litmus needs it to write the manifests of agents.
+	req.Header.Set("Referer", c.baseURL)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

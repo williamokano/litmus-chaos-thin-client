@@ -324,3 +324,10 @@ func TestEnvironmentIDFromName(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestGetInfrastructureNotFound(t *testing.T) {
+	client, _ := serve(t, http.StatusOK, `{"data":{"listInfras":{"totalNoOfInfras":0,"infras":[]}}}`)
+	if _, err := client.GetInfrastructure(t.Context(), "p", "i"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("got %v", err)
+	}
+}
