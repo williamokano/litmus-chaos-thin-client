@@ -40,7 +40,8 @@ type options struct {
 	experimentID, runID, notifyID              string
 	userID, email, role                        string
 	hubID, category                            string
-	repository, secret                         string
+	repository, secret, fault                  string
+	days                                       int
 	url, branch, auth, sshKeyFile              string
 	tags                                       stringList
 	set                                        map[string]bool
@@ -250,6 +251,39 @@ var commands = map[string]command{
 			Name: o.name, Repository: o.repository, Type: litmus.ImageRegistryType(o.kind), SecretName: o.secret, SecretNamespace: o.namespace,
 		})
 	},
+	"create-token": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.CreateAPIToken(ctx, o.name, o.days)
+	},
+	"list-tokens": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return c.ListAPITokens(ctx)
+	},
+	"delete-token": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return nil, c.DeleteAPIToken(ctx, os.Getenv("LITMUS_CHAOS_OLD_TOKEN"))
+	},
+	"logout": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return nil, c.Logout(ctx)
+	},
+	"list-invitable-users": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListInvitableUsers(ctx, o.projectID)
+	},
+	"get-experiment-stats": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetExperimentStats(ctx, o.projectID)
+	},
+	"get-experiment-run-stats": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetExperimentRunStats(ctx, o.projectID)
+	},
+	"get-infrastructure-stats": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetInfrastructureStats(ctx, o.projectID)
+	},
+	"get-agent-versions": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetAgentVersions(ctx, o.projectID)
+	},
+	"get-probe-history": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetProbeHistory(ctx, o.projectID, o.name)
+	},
+	"list-probe-results": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListProbeResults(ctx, o.projectID, o.runID, o.fault)
+	},
 	"list-environments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListEnvironments(ctx, o.projectID, litmus.ListEnvironmentsRequest{Filter: &litmus.EnvironmentFilter{
 			Name: o.name, Description: o.description, Type: litmus.EnvironmentType(o.kind), Tags: o.tags,
@@ -420,6 +454,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.userID, "user-id", "", "user ID")
 	flags.StringVar(&o.hubID, "hub-id", "", "hub ID")
 	flags.StringVar(&o.category, "category", "", "category of a fault, as printed by list-faults")
+	flags.StringVar(&o.fault, "fault", "", "name of a fault in the manifest of the experiment")
+	flags.IntVar(&o.days, "days", 30, "days until a token expires")
 	flags.StringVar(&o.repository, "repository", "", "account in the image registry")
 	flags.StringVar(&o.secret, "secret", "", "pull secret of a private image registry")
 	flags.StringVar(&o.url, "url", "", "URL of a git repository or, for a remote hub, of a zip file")

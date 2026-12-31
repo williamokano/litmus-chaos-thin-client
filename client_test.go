@@ -17,6 +17,9 @@ type request struct {
 	method, uri, authorization, contentType, body string
 }
 
+// token is a JWT with the claim {"uid":"u1"}.
+const token = "e30.eyJ1aWQiOiJ1MSJ9.signature"
+
 // fakeServer answers with canned responses and records what it receives.
 type fakeServer struct {
 	request // the last one
@@ -42,7 +45,7 @@ func serve(t *testing.T, status int, responses ...string) (*Client, *fakeServer)
 		_, _ = io.WriteString(w, responses[min(len(fake.all), len(responses))-1])
 	}))
 	t.Cleanup(server.Close)
-	client, err := New(t.Context(), server.URL+"/", Credentials{Token: "secret"})
+	client, err := New(t.Context(), server.URL+"/", Credentials{Token: token})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +54,7 @@ func serve(t *testing.T, status int, responses ...string) (*Client, *fakeServer)
 
 func TestNewRejectsInvalidInput(t *testing.T) {
 	for _, host := range []string{"", "litmus.example.com", "ftp://litmus.example.com", "http://", "://"} {
-		if _, err := New(t.Context(), host, Credentials{Token: "secret"}); err == nil {
+		if _, err := New(t.Context(), host, Credentials{Token: token}); err == nil {
 			t.Errorf("host %q: expected an error", host)
 		}
 	}
@@ -122,7 +125,7 @@ func TestGetProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.method != http.MethodGet || got.uri != "/auth/get_project/a%2Fb" || got.authorization != "Bearer secret" {
+	if got.method != http.MethodGet || got.uri != "/auth/get_project/a%2Fb" || got.authorization != "Bearer "+token {
 		t.Errorf("request = %+v", got)
 	}
 	if project.ID != "p1" || project.CreatedBy.Username != "admin" || project.Members[0].Role != MemberRoleOwner {
@@ -369,5 +372,40 @@ func TestHubContentNotFound(t *testing.T) {
 		if err := test.call(client); !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+}
+
+func TestTokenWithoutUser(t *testing.T) {
+	for name, token := range map[string]string{
+		"not a JWT": "opaque", "not base64": "e30.?.x", "not JSON": "e30.eA.x", "no user": "e30.e30.x", "two parts": "e30.eyJ1aWQiOiJ1MSJ9",
+	} {
+		client, err := New(t.Context(), "http://localhost:1", Credentials{Token: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for operation, err := range map[string]error{
+			"create": second(client.CreateAPIToken(t.Context(), "n", 1)),
+			"list":   second(client.ListAPITokens(t.Context())),
+			"delete": client.DeleteAPIToken(t.Context(), "t"),
+		} {
+			if err == nil || !strings.Contains(err.Error(), "does not tell who the user is") {
+				t.Errorf("%s, %s: got %v", name, operation, err)
+			}
+		}
+	}
+}
+
+func TestAPITokenNeedsADay(t *testing.T) {
+	client, fake := serve(t, http.StatusOK, `{}`)
+	if _, err := client.CreateAPIToken(t.Context(), "n", 0); err == nil || len(fake.all) != 0 {
+		t.Errorf("got %v after %d requests", err, len(fake.all))
+	}
+}
+
+func TestAPITokenWithoutExpiration(t *testing.T) {
+	client, _ := serve(t, http.StatusOK, `{"apiTokens":[{"name":"n","expires_at":0}]}`)
+	tokens, err := client.ListAPITokens(t.Context())
+	if err != nil || len(tokens) != 1 || !tokens[0].ExpiresAt.IsZero() {
+		t.Errorf("got %+v, %v", tokens, err)
 	}
 }

@@ -64,14 +64,16 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 | Area           | Operations                                                                                                                   |
 |----------------|------------------------------------------------------------------------------------------------------------------------------|
 | Projects       | create, get, list, rename, delete                                                                                            |
-| Members        | list, invite, change role, remove; accept, decline and list own invitations; leave                                           |
+| Members        | list, list who can be invited, invite, change role, remove; accept, decline and list own invitations; leave                  |
 | Users          | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password                 |
+| API tokens     | create, list, delete; log out                                                                                                |
+| Statistics     | experiments by resiliency score, runs by phase, infrastructures by state                                                     |
 | Environments   | create, get, list, update, delete                                                                                            |
-| Infrastructure | register, get, list, get the manifest of the agent, delete                                                                   |
+| Infrastructure | register, get, list, get the manifest of the agent, delete; get the versions of the agent that work                          |
 | Hubs           | create from git or a zip file, get, list, update, sync, delete; list and get their faults and experiments; create an SSH key |
 | GitOps         | get, enable, update, disable                                                                                                 |
 | Image registry | get, update                                                                                                                  |
-| Probes         | create, get, list, update, delete, get the manifest                                                                          |
+| Probes         | create, get, list, update, delete, get the manifest; get their history, and their results in a run                           |
 | Experiments    | create, get, list, update, run, pause and resume a schedule, delete                                                          |
 | Runs           | get, find by notify ID, list, stop, delete                                                                                   |
 
@@ -103,6 +105,9 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 - Creating a hub reports success even if Litmus cannot clone the repository. Check
   `IsAvailable` afterwards. For hubs from a zip file it is always false.
 - Updating a hub replaces everything, so send the credentials again.
+- Two API tokens with the same lifetime that a user creates within the same second are
+  the same token, so deleting one revokes both. The login session counts as a one-day
+  token.
 - GitOps cannot be enabled on Litmus 3.33.0, which fails with "is a directory"
   ([litmus#5602](https://github.com/litmuschaos/litmus/issues/5602)). The client was
   tested with 3.28.0, where it works.
@@ -140,6 +145,8 @@ read -rs LITMUS_CHAOS_NEW_PASSWORD && export LITMUS_CHAOS_NEW_PASSWORD
 go run ./cmd/litmus update-password
 unset LITMUS_CHAOS_NEW_PASSWORD
 ```
+
+`delete-token` reads the token to delete from `LITMUS_CHAOS_OLD_TOKEN`.
 
 The secrets for private git repositories come from `LITMUS_CHAOS_GIT_TOKEN`,
 `LITMUS_CHAOS_GIT_PASSWORD` or the file in `-ssh-key-file`, depending on `-auth`.

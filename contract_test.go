@@ -374,6 +374,67 @@ var contracts = map[string]contract{
 		}, nil,
 	},
 
+	"CreateAPIToken": {
+		func(ctx context.Context, c *Client) (any, error) { return c.CreateAPIToken(ctx, "ci", 1) },
+		[]string{`{"accessToken":"t","type":"Bearer"}`},
+		[]string{`POST /auth/create_token {"days_until_expiration":1,"name":"ci","user_id":"u1"}`}, "t",
+	},
+	"ListAPITokens": {
+		func(ctx context.Context, c *Client) (any, error) { return c.ListAPITokens(ctx) },
+		[]string{`{"apiTokens":[{"user_id":"u1","name":"ci","token":"t","expires_at":1798762474,"created_at":1798671754772}]}`},
+		[]string{`GET /auth/token/u1`},
+		[]APIToken{{Name: "ci", Token: "t", CreatedAt: created.CreatedAt, ExpiresAt: Time{time.Unix(1798762474, 0)}}},
+	},
+	"DeleteAPIToken": {
+		action(func(ctx context.Context, c *Client) error { return c.DeleteAPIToken(ctx, "t") }),
+		[]string{done}, []string{`POST /auth/remove_token {"token":"t","userID":"u1"}`}, nil,
+	},
+	"Logout": {
+		action(func(ctx context.Context, c *Client) error { return c.Logout(ctx) }),
+		[]string{done}, []string{`POST /auth/logout`}, nil,
+	},
+	"ListInvitableUsers": {
+		func(ctx context.Context, c *Client) (any, error) { return c.ListInvitableUsers(ctx, "p1") },
+		[]string{`{"data":[` + userJSON + `]}`}, []string{`GET /auth/invite_users/p1`}, []User{user},
+	},
+	"GetProbeHistory": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetProbeHistory(ctx, "p1", "probe") },
+		[]string{`{"data":{"getProbeReference":{"name":"probe","totalRuns":2,"recentExecutions":[{"faultName":"f","mode":"SOT","executionHistory":[
+			{"mode":"SOT","status":{"verdict":"Passed","description":null},
+			"executedByExperiment":{"experimentID":"x1","experimentName":"exp","updatedAt":1798671754772,"updatedBy":{"username":"admin"}}}]}]}}}`},
+		[]string{`getProbeReference {"probeName":"probe","projectID":"p1"}`},
+		&ProbeHistory{Name: "probe", TotalRuns: 2, Faults: []ProbeFaultHistory{{Fault: "f", Mode: ProbeModeStartOfTest, Executions: []ProbeExecution{{
+			Mode: ProbeModeStartOfTest, Status: ProbeStatus{Verdict: ProbeVerdictPassed},
+			Experiment: ProbeExperiment{ID: "x1", Name: "exp", UpdatedAt: created.CreatedAt, UpdatedBy: UserRef{Username: "admin"}},
+		}}}}},
+	},
+	"ListProbeResults": {
+		func(ctx context.Context, c *Client) (any, error) { return c.ListProbeResults(ctx, "p1", "r1", "f") },
+		[]string{`{"data":{"getProbesInExperimentRun":[{"mode":"Edge","status":{"verdict":"Failed","description":"d"},"probe":` + probeJSON + `}]}}`},
+		[]string{`getProbesInExperimentRun {"fault":"f","projectID":"p1","runID":"r1"}`},
+		[]ProbeResult{{Probe: probe, Mode: ProbeModeEdge, Status: ProbeStatus{Verdict: ProbeVerdictFailed, Description: "d"}}},
+	},
+	"GetExperimentStats": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetExperimentStats(ctx, "p1") },
+		[]string{`{"data":{"getExperimentStats":{"totalExperiments":3,"totalExpCategorizedByResiliencyScore":[{"id":40,"count":2}]}}}`}, []string{`getExperimentStats {"projectID":"p1"}`},
+		&ExperimentStats{Total: 3, ByResiliencyScore: []ResiliencyScoreBucket{{From: 40, Count: 2}}},
+	},
+	"GetExperimentRunStats": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetExperimentRunStats(ctx, "p1") },
+		[]string{`{"data":{"getExperimentRunStats":{"totalExperimentRuns":21,"totalCompletedExperimentRuns":1,"totalTerminatedExperimentRuns":2,"totalRunningExperimentRuns":3,"totalStoppedExperimentRuns":4,"totalErroredExperimentRuns":5}}}`}, []string{`getExperimentRunStats {"projectID":"p1"}`},
+		&ExperimentRunStats{Total: 21, Completed: 1, Terminated: 2, Running: 3, Stopped: 4, Errored: 5},
+	},
+	"GetInfrastructureStats": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetInfrastructureStats(ctx, "p1") },
+		[]string{`{"data":{"getInfraStats":{"totalInfrastructures":10,"totalActiveInfrastructure":1,"totalInactiveInfrastructures":9,"totalConfirmedInfrastructure":3,"totalNonConfirmedInfrastructures":7}}}`}, []string{`getInfraStats {"projectID":"p1"}`},
+		&InfrastructureStats{Total: 10, Active: 1, Inactive: 9, Confirmed: 3, Unconfirmed: 7},
+	},
+	"GetAgentVersions": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetAgentVersions(ctx, "p1") },
+		[]string{`{"data":{"getVersionDetails":{"latestVersion":"3.33.0","compatibleVersions":["3.32.0","3.33.0"]}}}`}, []string{`getVersionDetails {"projectID":"p1"}`},
+		&AgentVersions{Latest: "3.33.0", Compatible: []string{"3.32.0", "3.33.0"}},
+	},
+
 	"RegisterInfrastructure": {
 		func(ctx context.Context, c *Client) (any, error) {
 			return c.RegisterInfrastructure(ctx, "p1", RegisterInfrastructureRequest{
@@ -599,7 +660,7 @@ func TestContracts(t *testing.T) {
 				if summary := request.summary(t); summary != test.requests[i] {
 					t.Errorf("request %d:\n got %s\nwant %s", i+1, summary, test.requests[i])
 				}
-				if request.authorization != "Bearer secret" {
+				if request.authorization != "Bearer "+token {
 					t.Errorf("request %d: authorization = %q", i+1, request.authorization)
 				}
 				if hasBody := request.body != ""; hasBody != (request.contentType == "application/json") {
@@ -626,6 +687,9 @@ func TestContracts(t *testing.T) {
 	}
 }
 
+// second returns the error of a call that also returns a value.
+func second(_ any, err error) error { return err }
+
 func TestMissingArguments(t *testing.T) {
 	client, fake := serve(t, http.StatusOK, `{}`)
 	ctx := t.Context()
@@ -635,7 +699,6 @@ func TestMissingArguments(t *testing.T) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
-	second := func(_ any, err error) error { return err }
 
 	fails("CreateProject", second(client.CreateProject(ctx, CreateProjectRequest{})))
 	fails("GetProject", second(client.GetProject(ctx, "")))
@@ -687,6 +750,15 @@ func TestMissingArguments(t *testing.T) {
 	fails("DisableGitOps", client.DisableGitOps(ctx, ""))
 	fails("GetImageRegistry", second(client.GetImageRegistry(ctx, "")))
 	fails("UpdateImageRegistry", client.UpdateImageRegistry(ctx, "p", ImageRegistrySpec{Name: "n", Repository: "r"}))
+	fails("CreateAPIToken", second(client.CreateAPIToken(ctx, "", 1)))
+	fails("DeleteAPIToken", client.DeleteAPIToken(ctx, ""))
+	fails("ListInvitableUsers", second(client.ListInvitableUsers(ctx, "")))
+	fails("GetProbeHistory", second(client.GetProbeHistory(ctx, "p", "")))
+	fails("ListProbeResults", second(client.ListProbeResults(ctx, "p", "r", "")))
+	fails("GetExperimentStats", second(client.GetExperimentStats(ctx, "")))
+	fails("GetExperimentRunStats", second(client.GetExperimentRunStats(ctx, "")))
+	fails("GetInfrastructureStats", second(client.GetInfrastructureStats(ctx, "")))
+	fails("GetAgentVersions", second(client.GetAgentVersions(ctx, "")))
 	fails("RegisterInfrastructure", second(client.RegisterInfrastructure(ctx, "p", RegisterInfrastructureRequest{Name: "n", EnvironmentID: "e"})))
 	fails("GetInfrastructure", second(client.GetInfrastructure(ctx, "p", "")))
 	fails("ListInfrastructures", second(client.ListInfrastructures(ctx, "", ListInfrastructuresRequest{})))

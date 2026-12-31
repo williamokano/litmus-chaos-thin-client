@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,24 +280,50 @@ func TestIntegrationEnvironments(t *testing.T) {
 // API tokens are what the readme recommends, for both the REST and GraphQL services.
 func TestIntegrationAPIToken(t *testing.T) {
 	c := admin(t)
-	self, err := c.FindUserByUsername(t.Context(), "admin")
+	name := "it-" + rand.Text()
+	// Any other lifetime than the one of a session, or it could be the same token.
+	token, err := c.CreateAPIToken(t.Context(), name, 30)
 	must(t, err)
-	created, err := c.rest[struct{ AccessToken string }](t.Context(), http.MethodPost, "/auth/create_token", map[string]any{
-		"user_id": self.ID, "name": "it-" + rand.Text(), "days_until_expiration": 1,
-	})
+	tokens, err := c.ListAPITokens(t.Context())
 	must(t, err)
+	i := slices.IndexFunc(tokens, func(token APIToken) bool { return token.Name == name })
+	if i < 0 || tokens[i].Token != token || time.Since(tokens[i].CreatedAt.Time).Abs() > time.Hour ||
+		(time.Until(tokens[i].ExpiresAt.Time)-30*24*time.Hour).Abs() > 2*time.Hour {
+		t.Errorf("tokens = %+v", tokens)
+	}
 
-	withToken, err := New(t.Context(), c.baseURL, Credentials{Token: created.AccessToken})
+	withToken, err := New(t.Context(), c.baseURL, Credentials{Token: token})
 	must(t, err)
 	project := newProject(t, withToken)
-	defer func() { must(t, withToken.DeleteProject(t.Context(), project.ID)) }()
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
 	_, err = withToken.ListEnvironments(t.Context(), project.ID, ListEnvironmentsRequest{})
 	must(t, err)
+
+	must(t, c.DeleteAPIToken(t.Context(), token))
+	if _, err := withToken.ListUsers(t.Context()); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("deleted token: got %v", err)
+	}
+	tokens, err = c.ListAPITokens(t.Context())
+	must(t, err)
+	if slices.ContainsFunc(tokens, func(token APIToken) bool { return token.Name == name }) {
+		t.Errorf("tokens = %+v", tokens)
+	}
 
 	invalid, err := New(t.Context(), c.baseURL, Credentials{Token: "invalid"})
 	must(t, err)
 	if _, err := invalid.ListUsers(t.Context()); !hasStatus(err, http.StatusUnauthorized) {
 		t.Errorf("invalid token: got %v", err)
+	}
+}
+
+func TestIntegrationLogout(t *testing.T) {
+	// With a user of its own, as parallel sessions of one user can share a token.
+	_, c := newUser(t, admin(t))
+	_, err := c.ListProjects(t.Context(), ListProjectsRequest{})
+	must(t, err)
+	must(t, c.Logout(t.Context()))
+	if _, err := c.ListProjects(t.Context(), ListProjectsRequest{}); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("after logging out: got %v", err)
 	}
 }
 
@@ -479,17 +506,17 @@ func TestIntegrationProbes(t *testing.T) {
 	}
 }
 
-// workflow returns a manifest with one fault, which uses the probe "web".
-func workflow(t *testing.T, name, schedule string) string {
+// workflow returns a manifest with one fault, which uses a probe.
+func workflow(t *testing.T, name, schedule, probe string) string {
 	t.Helper()
 	// It has to be YAML: Litmus removes any "}}" from it, which breaks JSON.
-	const engine = `
+	engine := `
 apiVersion: litmuschaos.io/v1alpha1
 kind: ChaosEngine
 metadata:
   generateName: pod-delete
   annotations:
-    probeRef: '[{"name":"web","mode":"SOT"}]'
+    probeRef: '[{"name":"` + probe + `","mode":"SOT"}]'
 spec:
   experiments:
     - name: pod-delete
@@ -520,16 +547,22 @@ func TestIntegrationExperiments(t *testing.T) {
 		Name: "infra", EnvironmentID: environment.ID, Scope: InfrastructureScopeCluster,
 	})
 	must(t, err)
-	_, err = c.CreateProbe(ctx, project.ID, ProbeSpec{Name: "web", HTTP: &HTTPProbe{
+	probe := "web-" + rand.Text()
+	_, err = c.CreateProbe(ctx, project.ID, ProbeSpec{Name: probe, HTTP: &HTTPProbe{
 		ProbeSettings: ProbeSettings{Timeout: "1s", Interval: "1s"}, URL: "http://web", Method: HTTPMethod{Get: &HTTPGet{Criteria: "==", ResponseCode: "200"}},
 	}})
 	must(t, err)
 
-	spec := ExperimentSpec{InfrastructureID: registration.ID, Description: "d", Tags: []string{"a"}, Manifest: workflow(t, "first", "")}
+	spec := ExperimentSpec{InfrastructureID: registration.ID, Description: "d", Tags: []string{"a"}, Manifest: workflow(t, "first", "", probe)}
 	if _, err := c.CreateExperiment(ctx, project.ID, spec); err == nil {
 		t.Error("an experiment was created on an inactive infrastructure")
 	}
 	agent := connectAgent(t, c, project.ID, registration)
+	infrastructures, err := c.GetInfrastructureStats(ctx, project.ID)
+	must(t, err)
+	if want := (InfrastructureStats{Total: 1, Active: 1, Confirmed: 1}); *infrastructures != want {
+		t.Errorf("infrastructure stats = %+v", infrastructures)
+	}
 	id, err := c.CreateExperiment(ctx, project.ID, spec)
 	must(t, err)
 	experiment, err := c.GetExperiment(ctx, project.ID, id)
@@ -556,14 +589,42 @@ func TestIntegrationExperiments(t *testing.T) {
 	first := rand.Text()
 	agent.report(manifest, first, RunPhaseRunning, nil)
 	phase(RunPhaseRunning)
-	agent.report(manifest, first, RunPhaseCompleted, map[string]any{"node": map[string]any{"type": "ChaosEngine", "chaosData": map[string]any{
+	agent.report(manifest, first, RunPhaseCompleted, map[string]any{"node": map[string]any{"name": "fault", "type": "ChaosEngine", "chaosData": map[string]any{
 		"engineName": "pod-delete-x", "experimentVerdict": "Pass", "probeSuccessPercentage": "50",
+		"chaosResult": map[string]any{"status": map[string]any{"probeStatuses": []any{map[string]any{
+			"name": probe, "type": "httpProbe", "mode": "SOT", "status": map[string]any{"verdict": "Passed", "description": "200 OK"},
+		}}}},
 	}}})
 	phase(RunPhaseCompleted)
 	run, err := c.GetExperimentRun(ctx, project.ID, first)
 	must(t, err)
 	if run.ID != first || run.ResiliencyScore != 50 || run.TotalFaults != 1 || run.FaultsPassed != 1 || run.Sequence != 1 {
 		t.Errorf("completed run = %+v", run)
+	}
+
+	results, err := c.ListProbeResults(ctx, project.ID, first, "fault")
+	must(t, err)
+	if len(results) != 1 || results[0].Probe.HTTP == nil || results[0].Mode != ProbeModeStartOfTest ||
+		results[0].Status != (ProbeStatus{ProbeVerdictPassed, "200 OK"}) {
+		t.Errorf("probe results = %+v", results)
+	}
+	history, err := c.GetProbeHistory(ctx, project.ID, probe)
+	must(t, err)
+	if history.TotalRuns != 1 || len(history.Faults) != 1 || history.Faults[0].Fault != "fault" || len(history.Faults[0].Executions) != 1 {
+		t.Fatalf("history = %+v", history)
+	}
+	if last := history.Faults[0].Executions[0]; last.Status.Verdict != ProbeVerdictPassed || last.Experiment.ID != id || last.Experiment.UpdatedAt.IsZero() {
+		t.Errorf("last execution = %+v", last)
+	}
+	runs, err := c.GetExperimentRunStats(ctx, project.ID)
+	must(t, err)
+	if want := (ExperimentRunStats{Total: 1, Completed: 1}); *runs != want {
+		t.Errorf("run stats = %+v", runs)
+	}
+	stats, err := c.GetExperimentStats(ctx, project.ID)
+	must(t, err)
+	if want := []ResiliencyScoreBucket{{From: 40, Count: 1}}; stats.Total != 1 || !reflect.DeepEqual(stats.ByResiliencyScore, want) {
+		t.Errorf("experiment stats = %+v", stats)
 	}
 
 	if err := c.StopExperimentRuns(ctx, project.ID, id); err == nil {
@@ -584,7 +645,7 @@ func TestIntegrationExperiments(t *testing.T) {
 		}
 	}
 
-	spec.Manifest, spec.Tags = workflow(t, "renamed", ""), nil
+	spec.Manifest, spec.Tags = workflow(t, "renamed", "", probe), nil
 	must(t, c.UpdateExperiment(ctx, project.ID, id, spec))
 	agent.next("update")
 	experiment, err = c.GetExperiment(ctx, project.ID, id)
@@ -594,7 +655,7 @@ func TestIntegrationExperiments(t *testing.T) {
 	}
 
 	// Schedules can be paused, and nothing else.
-	spec.Manifest = workflow(t, "nightly", "0 0 * * *")
+	spec.Manifest = workflow(t, "nightly", "0 0 * * *", probe)
 	nightly, err := c.CreateExperiment(ctx, project.ID, spec)
 	must(t, err)
 	if run, err := c.RunExperiment(ctx, project.ID, nightly); err != nil || run != "" {
@@ -804,6 +865,33 @@ func TestIntegrationSSHKey(t *testing.T) {
 	must(t, err)
 	if !strings.HasPrefix(key.Public, "ssh-rsa ") || !strings.Contains(key.Private, "PRIVATE KEY") {
 		t.Errorf("public key = %q", key.Public)
+	}
+}
+
+func TestIntegrationInvitableUsers(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+	user, _ := newUser(t, c)
+	invitable := func() bool {
+		users, err := c.ListInvitableUsers(t.Context(), project.ID)
+		must(t, err)
+		return slices.ContainsFunc(users, func(u User) bool { return u.ID == user.ID && u.Username == user.Username })
+	}
+	if !invitable() {
+		t.Error("a new user cannot be invited")
+	}
+	must(t, c.InviteMember(t.Context(), project.ID, user.ID, MemberRoleViewer))
+	if invitable() {
+		t.Error("an invited user can be invited again")
+	}
+	versions, err := c.GetAgentVersions(t.Context(), project.ID)
+	must(t, err)
+	if versions.Latest == "" || !slices.Contains(versions.Compatible, versions.Latest) {
+		t.Errorf("versions = %+v", versions)
+	}
+	if _, err := c.GetProbeHistory(t.Context(), project.ID, "none"); err == nil {
+		t.Error("a missing probe has a history")
 	}
 }
 

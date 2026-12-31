@@ -23,7 +23,8 @@ func execute(t *testing.T, response string, args ...string) (output, request str
 	}))
 	defer server.Close()
 	t.Setenv("LITMUS_CHAOS_HOST", server.URL)
-	t.Setenv("LITMUS_CHAOS_TOKEN", "secret")
+	// A JWT with the claim {"uid":"u1"}.
+	t.Setenv("LITMUS_CHAOS_TOKEN", "e30.eyJ1aWQiOiJ1MSJ9.signature")
 	var out strings.Builder
 	err = run(t.Context(), args, &out)
 	return out.String(), request, err
@@ -43,7 +44,11 @@ func TestCommands(t *testing.T) {
 	t.Setenv("LITMUS_CHAOS_NEW_PASSWORD", "new")
 	t.Setenv("LITMUS_CHAOS_GIT_TOKEN", "git-token")
 	t.Setenv("LITMUS_CHAOS_GIT_PASSWORD", "git-password")
+	t.Setenv("LITMUS_CHAOS_OLD_TOKEN", "old-token")
 	const (
+		tokens  = `{"accessToken":"t","apiTokens":[],"data":[]}`
+		results = `{"data":{"getExperimentStats":{},"getExperimentRunStats":{},"getInfraStats":{},"getVersionDetails":{},` +
+			`"getProbeReference":{},"getProbesInExperimentRun":[]}}`
 		git = `{"data":{"getGitOpsDetails":{},"enableGitOps":true,"updateGitOps":true,"disableGitOps":true,"getImageRegistry":{},"updateImageRegistry":{}}}`
 		hub = `{"data":{"listChaosHub":[{"id":"x","totalFaults":"0","totalExperiments":"0"}],"addChaosHub":{"id":"x"},"addRemoteChaosHub":{"id":"x"},` +
 			`"updateChaosHub":{},"syncChaosHub":"","deleteChaosHub":true,"listChaosFaults":[],"getChaosFault":{"fault":"f"},` +
@@ -105,6 +110,17 @@ func TestCommands(t *testing.T) {
 		"disable-gitops":              {git, []string{"-project-id", "p"}, `disableGitOps`, true},
 		"get-image-registry":          {git, []string{"-project-id", "p"}, `getImageRegistry`, false},
 		"update-image-registry":       {git, []string{"-project-id", "p", "-name", "r", "-repository", "o", "-type", "private", "-secret", "s", "-namespace", "n"}, `"imageRegistryName":"r","imageRepoName":"o","imageRegistryType":"private","secretName":"s","secretNamespace":"n"`, true},
+		"create-token":                {tokens, []string{"-name", "ci", "-days", "7"}, `"days_until_expiration":7,"name":"ci"`, false},
+		"list-tokens":                 {tokens, nil, "/auth/token/u1", false},
+		"delete-token":                {tokens, nil, `"token":"old-token"`, true},
+		"logout":                      {tokens, nil, "/auth/logout", true},
+		"list-invitable-users":        {tokens, []string{"-project-id", "p"}, "/auth/invite_users/p", false},
+		"get-experiment-stats":        {results, []string{"-project-id", "p"}, `getExperimentStats`, false},
+		"get-experiment-run-stats":    {results, []string{"-project-id", "p"}, `getExperimentRunStats`, false},
+		"get-infrastructure-stats":    {results, []string{"-project-id", "p"}, `getInfraStats`, false},
+		"get-agent-versions":          {results, []string{"-project-id", "p"}, `getVersionDetails`, false},
+		"get-probe-history":           {results, []string{"-project-id", "p", "-name", "n"}, `"probeName":"n"`, false},
+		"list-probe-results":          {results, []string{"-project-id", "p", "-run-id", "r", "-fault", "f"}, `{"fault":"f","projectID":"p","runID":"r"}`, false},
 		"list-environments":           {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
 		"get-environment":             {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
 		"create-environment": {
