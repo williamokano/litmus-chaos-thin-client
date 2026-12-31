@@ -34,6 +34,11 @@ func DeclineInvitation(ctx context.Context, c *litmus.Client, o Options) (any, e
 	return nil, c.DeclineInvitation(ctx, o.ProjectID)
 }
 
+func GetProjectRole(ctx context.Context, c *litmus.Client, o Options) (any, error) {
+	role, err := c.GetProjectRole(ctx, o.ProjectID)
+	return string(role), err
+}
+
 func LeaveProject(ctx context.Context, c *litmus.Client, o Options) (any, error) {
 	return nil, c.LeaveProject(ctx, o.ProjectID)
 }

@@ -33,6 +33,7 @@ var commands = map[string]handlers.Handler{
 	"list-invitations":     handlers.ListInvitations,
 	"accept-invitation":    handlers.AcceptInvitation,
 	"decline-invitation":   handlers.DeclineInvitation,
+	"get-project-role":     handlers.GetProjectRole,
 	"leave-project":        handlers.LeaveProject,
 	"list-invitable-users": handlers.ListInvitableUsers,
 

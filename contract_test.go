@@ -173,6 +173,14 @@ var contracts = map[string]contract{
 		action(func(ctx context.Context, c *Client) error { return c.DeclineInvitation(ctx, "p1") }),
 		[]string{done}, []string{`POST /auth/decline_invitation {"projectID":"p1"}`}, nil,
 	},
+	"GetProjectRole": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetProjectRole(ctx, "p1") },
+		[]string{`{"role":"Owner"}`}, []string{`GET /auth/get_project_role/p1`}, MemberRoleOwner,
+	},
+	"GetProjectRole of someone who is not a member": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetProjectRole(ctx, "p1") },
+		[]string{`{"role":"N/A"}`}, []string{`GET /auth/get_project_role/p1`}, MemberRole(""),
+	},
 	"LeaveProject": {
 		action(func(ctx context.Context, c *Client) error { return c.LeaveProject(ctx, "p1") }),
 		[]string{`{"role":"Owner"}`, done},

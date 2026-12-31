@@ -133,19 +133,35 @@ func (c *Client) DeclineInvitation(ctx context.Context, projectID string) error 
 	return c.changeOwnMembership(ctx, "decline invitation to", "/auth/decline_invitation", projectID, "")
 }
 
-// LeaveProject removes the caller from a project. The last owner cannot leave.
-func (c *Client) LeaveProject(ctx context.Context, projectID string) error {
+// GetProjectRole returns the role of the caller in a project. It is empty if the project
+// exists but the caller is not a member, or has not accepted the invitation.
+//
+// Any user can ask about any project, and the error matches [ErrNotFound] if it does not
+// exist, unlike the one of [Client.GetProject].
+func (c *Client) GetProjectRole(ctx context.Context, projectID string) (MemberRole, error) {
 	if err := require("project ID", projectID); err != nil {
-		return err
+		return "", err
 	}
-	// The server protects the last owner only when the request states the role.
 	res, err := c.rest[struct {
 		Role MemberRole `json:"role"`
 	}](ctx, http.MethodGet, "/auth/get_project_role/"+url.PathEscape(projectID), nil)
 	if err != nil {
-		return fmt.Errorf("get role in project %s: %w", projectID, err)
+		return "", fmt.Errorf("get role in project %s: %w", projectID, err)
 	}
-	return c.changeOwnMembership(ctx, "leave", "/auth/leave_project", projectID, res.Role)
+	if res.Role == "N/A" { // what the server calls not being a member
+		return "", nil
+	}
+	return res.Role, nil
+}
+
+// LeaveProject removes the caller from a project. The last owner cannot leave.
+func (c *Client) LeaveProject(ctx context.Context, projectID string) error {
+	// The server protects the last owner only when the request states the role.
+	role, err := c.GetProjectRole(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	return c.changeOwnMembership(ctx, "leave", "/auth/leave_project", projectID, role)
 }
 
 func (c *Client) changeOwnMembership(ctx context.Context, action, path, projectID string, role MemberRole) error {
