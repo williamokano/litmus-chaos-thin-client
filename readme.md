@@ -3,12 +3,10 @@
 A small Go client for the [Litmus Chaos](https://litmuschaos.io) control plane, with
 no dependencies outside the standard library.
 
-It exists for the
+It started as the client of the
 [Litmus Chaos Terraform provider](https://github.com/williamokano/terraform-provider-litmus-chaos),
-which needs project, member and user management without the many dependencies of the
-official tooling. For running experiments, see
-[litmusctl](https://github.com/litmuschaos/litmusctl) and
-[litmus-go-sdk](https://github.com/litmuschaos/litmus-go-sdk).
+and covers projects, members, users, environments, infrastructure, probes and
+experiments without the many dependencies of the official tooling.
 
 It targets **Litmus 3.33.0** and needs **Go 1.27** or later.
 
@@ -71,8 +69,13 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 | Environments   | create, get, list, update, delete                                                                            |
 | Infrastructure | register, get, list, get the manifest of the agent, delete                                                   |
 | Probes         | create, get, list, update, delete, get the manifest                                                          |
+| Experiments    | create, get, list, update, run, pause and resume a schedule, delete                                          |
+| Runs           | get, find by notify ID, list, stop, delete                                                                   |
 
-Experiments, hubs and GitOps are not covered.
+Hubs and GitOps are not covered. Compared with
+[litmusctl](https://github.com/litmuschaos/litmusctl), this client can also create and
+update probes, update environments, pause schedules, and stop, follow and delete runs.
+It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 
 ### Litmus behaviour worth knowing
 
@@ -92,6 +95,14 @@ Experiments, hubs and GitOps are not covered.
   such as `https://litmus.example.com/api`.
 - HTTP probes never return the body, body path or content type of a POST request. Set
   them again when updating such a probe, or they are lost.
+- Creating, updating and running experiments needs an infrastructure whose agent is
+  connected.
+- Manifests of experiments are JSON. Convert YAML with `yq -o json`. Keep the
+  ChaosEngine inside it as YAML: Litmus removes any `}}` from it, which breaks compact
+  JSON.
+- Every ChaosEngine needs a `probeRef` annotation or probes of its own.
+- Updating an experiment that does not exist, or stopping a run that does not exist,
+  reports success.
 - Users cannot be deleted, only deactivated, and admins cannot edit their details.
 
 ## Command line
@@ -111,6 +122,13 @@ Probes are read and written as JSON, so one can be edited and sent back:
 ```shell
 go run ./cmd/litmus get-probe -project-id "$ID" -name web > probe.json
 go run ./cmd/litmus update-probe -project-id "$ID" -file probe.json
+```
+
+Running an experiment prints a notify ID, which finds the run:
+
+```shell
+NOTIFY_ID=$(go run ./cmd/litmus run-experiment -project-id "$ID" -experiment-id "$EXPERIMENT_ID")
+go run ./cmd/litmus get-experiment-run -project-id "$ID" -notify-id "$NOTIFY_ID"
 ```
 
 ## Upgrading from v0.3.0
@@ -151,7 +169,8 @@ Tests come in three layers, from fastest to closest to reality:
 2. **Contract** (`contract_test.go`): the exact requests and results of every operation,
    and that every failure reaches the caller. An operation without one fails the tests.
 3. **Integration** (`integration_test.go`): whole scenarios against a real Litmus,
-   including permissions, API tokens and the behaviours listed above.
+   including permissions, API tokens and the behaviours listed above. A small stand-in
+   for the agent (`agent_test.go`) makes experiments run without Kubernetes.
 
 Releases are cut by running the *Release* workflow, which picks the version from the
 commit messages.
