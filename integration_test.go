@@ -230,7 +230,7 @@ func TestIntegrationEnvironments(t *testing.T) {
 		want    []string
 	}{
 		"ids":  {ListEnvironmentsRequest{IDs: []string{otherID}}, []string{otherID}},
-		"name": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Name: "MY"}}, []string{firstID}},
+		"name": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Name: "^MY"}}, []string{firstID}},
 		"type": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Type: EnvironmentTypeNonProd}}, []string{otherID}},
 		"tags": {ListEnvironmentsRequest{Filter: &EnvironmentFilter{Tags: []string{"a"}}}, []string{firstID}},
 		"sort": {
