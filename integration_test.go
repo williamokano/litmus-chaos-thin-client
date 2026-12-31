@@ -701,3 +701,108 @@ func TestIntegrationDocumentedQuirks(t *testing.T) {
 		t.Errorf("getting a missing project: got %v", err)
 	}
 }
+
+func TestIntegrationHubs(t *testing.T) {
+	const (
+		repository = "https://github.com/litmuschaos/chaos-charts"
+		archive    = repository + "/archive/refs/heads/master.zip"
+	)
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+
+	hubs, err := c.ListHubs(t.Context(), project.ID, ListHubsRequest{})
+	must(t, err)
+	if len(hubs) != 1 || !hubs[0].IsDefault {
+		t.Fatalf("hubs = %+v", hubs)
+	}
+	standard, err := c.GetHub(t.Context(), project.ID, hubs[0].ID)
+	must(t, err)
+	if standard.Name != "Litmus ChaosHub" {
+		t.Errorf("default hub = %+v", standard)
+	}
+	if err := c.DeleteHub(t.Context(), project.ID, standard.ID); err == nil {
+		t.Error("the default hub was deleted")
+	}
+
+	// A repository out of reach is saved all the same.
+	broken := HubSpec{Name: "git", URL: "http://127.0.0.1:1/none", Branch: "master", Tags: []string{"a"}}
+	id, err := c.CreateHub(t.Context(), project.ID, broken)
+	must(t, err)
+	hub, err := c.GetHub(t.Context(), project.ID, id)
+	must(t, err)
+	if hub.IsAvailable || hub.URL != broken.URL || hub.AuthType != GitAuthTypeNone || hub.CreatedAt.IsZero() {
+		t.Errorf("hub = %+v", hub)
+	}
+	if err := c.SyncHub(t.Context(), project.ID, id); err == nil {
+		t.Error("a hub out of reach was synced")
+	}
+
+	// Updating it clones the new address, and clears what is not sent.
+	must(t, c.UpdateHub(t.Context(), project.ID, id, HubSpec{Name: "git", Description: "fixed", URL: repository, Branch: "master"}))
+	must(t, c.SyncHub(t.Context(), project.ID, id))
+	hubs, err = c.ListHubs(t.Context(), project.ID, ListHubsRequest{Filter: &HubFilter{Name: "GIT"}})
+	must(t, err)
+	if len(hubs) != 2 || !hubs[1].IsAvailable || hubs[1].Description != "fixed" || len(hubs[1].Tags) != 0 || hubs[1].Faults == 0 {
+		t.Fatalf("hubs = %+v", hubs)
+	}
+
+	categories, err := c.ListFaults(t.Context(), project.ID, id)
+	must(t, err)
+	found := false
+	for _, category := range categories {
+		for _, fault := range category.Faults {
+			found = found || category.Name == "kubernetes" && fault.Name == "pod-delete" && fault.Description != ""
+		}
+	}
+	if !found {
+		t.Errorf("categories = %+v", categories)
+	}
+	fault, err := c.GetFault(t.Context(), project.ID, id, "kubernetes", "pod-delete")
+	must(t, err)
+	if !strings.Contains(fault.Manifest, "kind: ChaosExperiment") || !strings.Contains(fault.Engine, "kind: ChaosEngine") || fault.Description == "" {
+		t.Errorf("fault = %+v", fault)
+	}
+	if _, err := c.GetFault(t.Context(), project.ID, id, "kubernetes", "none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing fault: got %v", err)
+	}
+	experiments, err := c.ListPredefinedExperiments(t.Context(), project.ID, id)
+	must(t, err)
+	if len(experiments) != hubs[1].Experiments {
+		t.Errorf("%d experiments, hub = %+v", len(experiments), hubs[1])
+	}
+	experiment, err := c.GetPredefinedExperiment(t.Context(), project.ID, id, "pod-delete")
+	must(t, err)
+	if !strings.Contains(experiment.Manifest, "kind: Workflow") || experiment.Description == "" {
+		t.Errorf("experiment = %+v", experiment)
+	}
+	if _, err := c.GetPredefinedExperiment(t.Context(), project.ID, id, "none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing experiment: got %v", err)
+	}
+
+	// The name matches the folder inside the file.
+	remoteID, err := c.CreateRemoteHub(t.Context(), project.ID, RemoteHubSpec{Name: "chaos-charts-master", URL: archive})
+	must(t, err)
+	must(t, c.SyncHub(t.Context(), project.ID, remoteID))
+	remote, err := c.GetHub(t.Context(), project.ID, remoteID)
+	must(t, err)
+	if remote.IsAvailable || remote.Faults == 0 {
+		t.Errorf("remote hub = %+v", remote)
+	}
+	must(t, c.UpdateHub(t.Context(), project.ID, remoteID, HubSpec{Name: remote.Name, Description: "zip", URL: archive}))
+
+	for _, id := range []string{id, remoteID} {
+		must(t, c.DeleteHub(t.Context(), project.ID, id))
+		if _, err := c.GetHub(t.Context(), project.ID, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("deleted hub: got %v", err)
+		}
+	}
+}
+
+func TestIntegrationSSHKey(t *testing.T) {
+	key, err := admin(t).GenerateSSHKey(t.Context())
+	must(t, err)
+	if !strings.HasPrefix(key.Public, "ssh-rsa ") || !strings.Contains(key.Private, "PRIVATE KEY") {
+		t.Errorf("public key = %q", key.Public)
+	}
+}

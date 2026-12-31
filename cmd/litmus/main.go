@@ -39,6 +39,8 @@ type options struct {
 	mode, file                                 string
 	experimentID, runID, notifyID              string
 	userID, email, role                        string
+	hubID, category                            string
+	url, branch, auth, sshKeyFile              string
 	tags                                       stringList
 	set                                        map[string]bool
 }
@@ -52,6 +54,30 @@ func changed[T any](o options, name string, value T) *T {
 }
 
 // readProbe reads what get-probe prints, so that it can be edited and sent back.
+// gitAuth reads the credentials of a git repository. The secrets are not flags for the
+// same reason as newPassword.
+func gitAuth(o options) (litmus.GitAuth, error) {
+	auth := litmus.GitAuth{
+		Type: litmus.GitAuthType(o.auth), Username: o.username,
+		Token: os.Getenv("LITMUS_CHAOS_GIT_TOKEN"), Password: os.Getenv("LITMUS_CHAOS_GIT_PASSWORD"),
+	}
+	if o.sshKeyFile != "" {
+		key, err := os.ReadFile(o.sshKeyFile)
+		if err != nil {
+			return auth, fmt.Errorf("read SSH key: %w", err)
+		}
+		auth.SSHPrivateKey = string(key)
+	}
+	return auth, nil
+}
+
+func hubSpec(o options) (litmus.HubSpec, error) {
+	auth, err := gitAuth(o)
+	return litmus.HubSpec{
+		Name: o.name, Description: o.description, Tags: o.tags, URL: o.url, Branch: o.branch, GitAuth: auth,
+	}, err
+}
+
 func readProbe(file string) (litmus.ProbeSpec, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
@@ -146,6 +172,54 @@ var commands = map[string]command{
 	},
 	"update-profile": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return nil, c.UpdateProfile(ctx, litmus.UpdateProfileRequest{Email: o.email, Name: o.name})
+	},
+	"list-hubs": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListHubs(ctx, o.projectID, litmus.ListHubsRequest{
+			Filter: &litmus.HubFilter{Name: o.name, Description: o.description, Tags: o.tags},
+		})
+	},
+	"get-hub": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetHub(ctx, o.projectID, o.hubID)
+	},
+	"create-hub": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		spec, err := hubSpec(o)
+		if err != nil {
+			return nil, err
+		}
+		return c.CreateHub(ctx, o.projectID, spec)
+	},
+	"create-remote-hub": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.CreateRemoteHub(ctx, o.projectID, litmus.RemoteHubSpec{
+			Name: o.name, Description: o.description, Tags: o.tags, URL: o.url,
+		})
+	},
+	"update-hub": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		spec, err := hubSpec(o)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.UpdateHub(ctx, o.projectID, o.hubID, spec)
+	},
+	"sync-hub": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.SyncHub(ctx, o.projectID, o.hubID)
+	},
+	"delete-hub": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteHub(ctx, o.projectID, o.hubID)
+	},
+	"list-faults": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListFaults(ctx, o.projectID, o.hubID)
+	},
+	"get-fault": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetFault(ctx, o.projectID, o.hubID, o.category, o.name)
+	},
+	"list-predefined-experiments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.ListPredefinedExperiments(ctx, o.projectID, o.hubID)
+	},
+	"get-predefined-experiment": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetPredefinedExperiment(ctx, o.projectID, o.hubID, o.name)
+	},
+	"generate-ssh-key": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return c.GenerateSSHKey(ctx)
 	},
 	"list-environments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListEnvironments(ctx, o.projectID, litmus.ListEnvironmentsRequest{Filter: &litmus.EnvironmentFilter{
@@ -315,6 +389,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.infrastructureID, "infrastructure-id", "", "infrastructure ID")
 	flags.StringVar(&o.username, "username", "", "username")
 	flags.StringVar(&o.userID, "user-id", "", "user ID")
+	flags.StringVar(&o.hubID, "hub-id", "", "hub ID")
+	flags.StringVar(&o.category, "category", "", "category of a fault, as printed by list-faults")
+	flags.StringVar(&o.url, "url", "", "URL of a git repository or, for a remote hub, of a zip file")
+	flags.StringVar(&o.branch, "branch", "", "branch of a git repository")
+	flags.StringVar(&o.auth, "auth", "", "login to a git repository: NONE, TOKEN (LITMUS_CHAOS_GIT_TOKEN), BASIC (-username and LITMUS_CHAOS_GIT_PASSWORD) or SSH (-ssh-key-file)")
+	flags.StringVar(&o.sshKeyFile, "ssh-key-file", "", "file with the private key for a git repository")
 	flags.StringVar(&o.email, "email", "", "email of the user")
 	flags.StringVar(&o.role, "role", "", "role in the project (Owner, Executor or Viewer) or, to create a user, admin or user")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")

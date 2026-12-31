@@ -346,3 +346,28 @@ func TestPausingWithoutScheduleIsRefused(t *testing.T) {
 		t.Errorf("got %v after %d requests", err, len(server.all))
 	}
 }
+
+func TestHubContentNotFound(t *testing.T) {
+	for name, test := range map[string]struct {
+		response string
+		call     func(*Client) error
+	}{
+		"hub": {`{"data":{"listChaosHub":[{"id":"default","totalFaults":"0","totalExperiments":"0"}]}}`, func(c *Client) error {
+			_, err := c.GetHub(t.Context(), "p", "h")
+			return err
+		}},
+		"fault": {`{"data":{"getChaosFault":{"fault":"","engine":"","csv":""}}}`, func(c *Client) error {
+			_, err := c.GetFault(t.Context(), "p", "h", "c", "f")
+			return err
+		}},
+		"experiment": {`{"data":{"getPredefinedExperiment":[]}}`, func(c *Client) error {
+			_, err := c.GetPredefinedExperiment(t.Context(), "p", "h", "e")
+			return err
+		}},
+	} {
+		client, _ := serve(t, http.StatusOK, test.response)
+		if err := test.call(client); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}

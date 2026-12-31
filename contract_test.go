@@ -35,7 +35,11 @@ const (
 	runJSON = `{"projectID":"p1","experimentID":"x1","experimentName":"exp","experimentRunID":"r1","notifyID":"n1","phase":"Completed",
 		"resiliencyScore":50.5,"runSequence":2,"experimentManifest":"{}","executionData":"{}","totalFaults":15,"faultsPassed":1,"faultsFailed":2,
 		"faultsAwaited":3,"faultsStopped":4,"faultsNa":5,"weightages":[],"infra":{"infraID":"i1","name":"infra","environmentID":"e1","isActive":true}}`
-	done = `{"message":"successful"}`
+	hubJSON = `{"id":"h1","name":"hub","description":"d","tags":["a"],"repoURL":"https://git/x","repoBranch":"main","authType":"TOKEN",
+		"isDefault":false,"isAvailable":true,"totalFaults":"53","totalExperiments":"10","lastSyncedAt":"1798671754772","isRemoved":false,
+		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
+	predefinedJSON = `[{"experimentName":"e","experimentManifest":"m","experimentCSV":"d"}]`
+	done           = `{"message":"successful"}`
 )
 
 var (
@@ -64,6 +68,12 @@ var (
 		Audit: environment.Audit, ProjectID: "p1", ID: "x1", Name: "exp", Description: "d", Tags: []string{"a"}, Schedule: "0 0 * * *",
 		Manifest: "{}", Weights: []FaultWeight{{Fault: "f", Weight: 10}}, Infrastructure: infrastructureRef, RecentRuns: []ExperimentRunSummary{runSummary},
 	}
+	hub = Hub{
+		Audit: environment.Audit, ID: "h1", Name: "hub", Description: "d", Tags: []string{"a"}, URL: "https://git/x", Branch: "main",
+		AuthType: GitAuthTypeToken, IsAvailable: true, Faults: 53, Experiments: 10, SyncedAt: created.CreatedAt,
+	}
+	hubSpec        = HubSpec{Name: "hub", URL: "https://git/x", Branch: "main"}
+	predefined     = PredefinedExperiment{Name: "e", Manifest: "m", Description: "d"}
 	experimentSpec = ExperimentSpec{InfrastructureID: "i1", Manifest: `{"metadata":{"name":"exp"}}`}
 	infrastructure = Infrastructure{
 		Audit: environment.Audit, ProjectID: "p1", EnvironmentID: "e1", ID: "i1", Name: "infra", Tags: []string{},
@@ -246,6 +256,81 @@ var contracts = map[string]contract{
 		action(func(ctx context.Context, c *Client) error { return c.DeleteEnvironment(ctx, "p1", "e1") }),
 		[]string{`{"data":{"deleteEnvironment":"ok"}}`},
 		[]string{`deleteEnvironment {"environmentID":"e1","projectID":"p1"}`}, nil,
+	},
+
+	"CreateHub": {
+		func(ctx context.Context, c *Client) (any, error) { return c.CreateHub(ctx, "p1", hubSpec) },
+		[]string{`{"data":{"addChaosHub":{"id":"h1"}}}`},
+		[]string{`addChaosHub {"projectID":"p1","request":{"name":"hub","description":"","repoURL":"https://git/x","repoBranch":"main","authType":"NONE","isPrivate":false,"remoteHub":""}}`},
+		"h1",
+	},
+	"CreateRemoteHub": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.CreateRemoteHub(ctx, "p1", RemoteHubSpec{Name: "hub", Tags: []string{"a"}, URL: "https://x/hub.zip"})
+		},
+		[]string{`{"data":{"addRemoteChaosHub":{"id":"h1"}}}`},
+		[]string{`addRemoteChaosHub {"projectID":"p1","request":{"name":"hub","description":"","tags":["a"],"repoURL":"https://x/hub.zip","remoteHub":""}}`},
+		"h1",
+	},
+	"GetHub": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetHub(ctx, "p1", "h1") },
+		[]string{`{"data":{"listChaosHub":[{"id":"default","totalFaults":"0","totalExperiments":"0"},` + hubJSON + `]}}`},
+		[]string{`listChaosHub {"projectID":"p1","request":{"chaosHubIDs":["h1"]}}`}, &hub,
+	},
+	"ListHubs": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.ListHubs(ctx, "p1", ListHubsRequest{Filter: &HubFilter{Name: "h", Tags: []string{"a"}}})
+		},
+		[]string{`{"data":{"listChaosHub":[` + hubJSON + `]}}`},
+		[]string{`listChaosHub {"projectID":"p1","request":{"filter":{"chaosHubName":"h","tags":["a"]}}}`}, []Hub{hub},
+	},
+	"UpdateHub": {
+		action(func(ctx context.Context, c *Client) error {
+			spec := hubSpec
+			spec.GitAuth = GitAuth{Type: GitAuthTypeToken, Token: "t"}
+			return c.UpdateHub(ctx, "p1", "h1", spec)
+		}),
+		[]string{`{"data":{"updateChaosHub":{"id":"h1"}}}`},
+		[]string{`updateChaosHub {"projectID":"p1","request":{"id":"h1","name":"hub","description":"","repoURL":"https://git/x","repoBranch":"main","authType":"TOKEN","token":"t","isPrivate":true,"remoteHub":""}}`},
+		nil,
+	},
+	"SyncHub": {
+		action(func(ctx context.Context, c *Client) error { return c.SyncHub(ctx, "p1", "h1") }),
+		[]string{`{"data":{"syncChaosHub":"ok"}}`}, []string{`syncChaosHub {"hubID":"h1","projectID":"p1"}`}, nil,
+	},
+	"DeleteHub": {
+		action(func(ctx context.Context, c *Client) error { return c.DeleteHub(ctx, "p1", "h1") }),
+		[]string{`{"data":{"deleteChaosHub":true}}`}, []string{`deleteChaosHub {"hubID":"h1","projectID":"p1"}`}, nil,
+	},
+	"ListFaults": {
+		func(ctx context.Context, c *Client) (any, error) { return c.ListFaults(ctx, "p1", "h1") },
+		[]string{`{"data":{"listChaosFaults":[{"metadata":{"name":"aws"},"spec":{"displayName":"AWS","categoryDescription":"d",
+			"faults":[{"name":"stop","displayName":"","description":"s"}]}}]}}`},
+		[]string{`listChaosFaults {"hubID":"h1","projectID":"p1"}`},
+		[]FaultCategory{{Name: "aws", DisplayName: "AWS", Description: "d", Faults: []FaultSummary{{Name: "stop", Description: "s"}}}},
+	},
+	"GetFault": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetFault(ctx, "p1", "h1", "aws", "stop") },
+		[]string{`{"data":{"getChaosFault":{"fault":"f","engine":"e","csv":"d"}}}`},
+		[]string{`getChaosFault {"projectID":"p1","request":{"category":"aws","experimentName":"stop","hubID":"h1"}}`},
+		&Fault{Manifest: "f", Engine: "e", Description: "d"},
+	},
+	"ListPredefinedExperiments": {
+		func(ctx context.Context, c *Client) (any, error) { return c.ListPredefinedExperiments(ctx, "p1", "h1") },
+		[]string{`{"data":{"listPredefinedExperiments":` + predefinedJSON + `}}`},
+		[]string{`listPredefinedExperiments {"hubID":"h1","projectID":"p1"}`}, []PredefinedExperiment{predefined},
+	},
+	"GetPredefinedExperiment": {
+		func(ctx context.Context, c *Client) (any, error) {
+			return c.GetPredefinedExperiment(ctx, "p1", "h1", "e")
+		},
+		[]string{`{"data":{"getPredefinedExperiment":` + predefinedJSON + `}}`},
+		[]string{`getPredefinedExperiment {"hubID":"h1","names":["e"],"projectID":"p1"}`}, &predefined,
+	},
+	"GenerateSSHKey": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GenerateSSHKey(ctx) },
+		[]string{`{"data":{"generateSSHKey":{"publicKey":"pub","privateKey":"priv"}}}`},
+		[]string{`generateSSHKey null`}, &SSHKey{Public: "pub", Private: "priv"},
 	},
 
 	"RegisterInfrastructure": {
@@ -534,6 +619,27 @@ func TestMissingArguments(t *testing.T) {
 	fails("ListEnvironments", second(client.ListEnvironments(ctx, "", ListEnvironmentsRequest{})))
 	fails("UpdateEnvironment", client.UpdateEnvironment(ctx, "p", UpdateEnvironmentRequest{}))
 	fails("DeleteEnvironment", client.DeleteEnvironment(ctx, "", "e"))
+	fails("CreateHub", second(client.CreateHub(ctx, "p", HubSpec{Name: "n", URL: "u"})))
+	for kind, auth := range map[string]GitAuth{
+		"token":        {Type: GitAuthTypeToken},
+		"SSH":          {Type: GitAuthTypeSSH},
+		"basic":        {Type: GitAuthTypeBasic, Username: "u"},
+		"basic (user)": {Type: GitAuthTypeBasic, Password: "p"},
+	} {
+		spec := HubSpec{Name: "n", URL: "u", Branch: "b", GitAuth: auth}
+		fails("CreateHub without credentials: "+kind, second(client.CreateHub(ctx, "p", spec)))
+		fails("UpdateHub without credentials: "+kind, client.UpdateHub(ctx, "p", "h", spec))
+	}
+	fails("CreateRemoteHub", second(client.CreateRemoteHub(ctx, "p", RemoteHubSpec{Name: "n"})))
+	fails("GetHub", second(client.GetHub(ctx, "p", "")))
+	fails("ListHubs", second(client.ListHubs(ctx, "", ListHubsRequest{})))
+	fails("UpdateHub", client.UpdateHub(ctx, "p", "", HubSpec{Name: "n", URL: "u"}))
+	fails("SyncHub", client.SyncHub(ctx, "p", ""))
+	fails("DeleteHub", client.DeleteHub(ctx, "p", ""))
+	fails("ListFaults", second(client.ListFaults(ctx, "p", "")))
+	fails("GetFault", second(client.GetFault(ctx, "p", "h", "c", "")))
+	fails("ListPredefinedExperiments", second(client.ListPredefinedExperiments(ctx, "p", "")))
+	fails("GetPredefinedExperiment", second(client.GetPredefinedExperiment(ctx, "p", "h", "")))
 	fails("RegisterInfrastructure", second(client.RegisterInfrastructure(ctx, "p", RegisterInfrastructureRequest{Name: "n", EnvironmentID: "e"})))
 	fails("GetInfrastructure", second(client.GetInfrastructure(ctx, "p", "")))
 	fails("ListInfrastructures", second(client.ListInfrastructures(ctx, "", ListInfrastructuresRequest{})))
