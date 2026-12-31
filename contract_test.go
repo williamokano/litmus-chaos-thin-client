@@ -38,8 +38,10 @@ const (
 	hubJSON = `{"id":"h1","name":"hub","description":"d","tags":["a"],"repoURL":"https://git/x","repoBranch":"main","authType":"TOKEN",
 		"isDefault":false,"isAvailable":true,"totalFaults":"53","totalExperiments":"10","lastSyncedAt":"1798671754772","isRemoved":false,
 		"createdAt":"1798671754772","createdBy":{"userID":"","username":"admin","email":""}}`
-	predefinedJSON = `[{"experimentName":"e","experimentManifest":"m","experimentCSV":"d"}]`
-	done           = `{"message":"successful"}`
+	predefinedJSON    = `[{"experimentName":"e","experimentManifest":"m","experimentCSV":"d"}]`
+	imageRegistryJSON = `{"imageRegistryID":"r1","projectID":"p1","createdAt":"1798671754772","updatedAt":null,"isRemoved":false,
+		"imageRegistryInfo":{"imageRegistryName":"docker.io","imageRepoName":"litmuschaos","imageRegistryType":"public","secretName":null,"isDefault":true}}`
+	done = `{"message":"successful"}`
 )
 
 var (
@@ -72,8 +74,12 @@ var (
 		Audit: environment.Audit, ID: "h1", Name: "hub", Description: "d", Tags: []string{"a"}, URL: "https://git/x", Branch: "main",
 		AuthType: GitAuthTypeToken, IsAvailable: true, Faults: 53, Experiments: 10, SyncedAt: created.CreatedAt,
 	}
-	hubSpec        = HubSpec{Name: "hub", URL: "https://git/x", Branch: "main"}
-	predefined     = PredefinedExperiment{Name: "e", Manifest: "m", Description: "d"}
+	hubSpec       = HubSpec{Name: "hub", URL: "https://git/x", Branch: "main"}
+	predefined    = PredefinedExperiment{Name: "e", Manifest: "m", Description: "d"}
+	gitOpsSpec    = GitOpsSpec{URL: "https://git/x", Branch: "main", GitAuth: GitAuth{Type: GitAuthTypeBasic, Username: "u", Password: "s"}}
+	imageRegistry = ImageRegistry{Audit: created, ID: "r1", ProjectID: "p1", Spec: ImageRegistrySpec{
+		Name: "docker.io", Repository: "litmuschaos", Type: ImageRegistryTypePublic, IsDefault: true,
+	}}
 	experimentSpec = ExperimentSpec{InfrastructureID: "i1", Manifest: `{"metadata":{"name":"exp"}}`}
 	infrastructure = Infrastructure{
 		Audit: environment.Audit, ProjectID: "p1", EnvironmentID: "e1", ID: "i1", Name: "infra", Tags: []string{},
@@ -331,6 +337,41 @@ var contracts = map[string]contract{
 		func(ctx context.Context, c *Client) (any, error) { return c.GenerateSSHKey(ctx) },
 		[]string{`{"data":{"generateSSHKey":{"publicKey":"pub","privateKey":"priv"}}}`},
 		[]string{`generateSSHKey null`}, &SSHKey{Public: "pub", Private: "priv"},
+	},
+
+	"GetGitOps": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetGitOps(ctx, "p1") },
+		[]string{`{"data":{"getGitOpsDetails":{"enabled":true,"repoURL":"https://git/x","branch":"main","authType":"BASIC"}}}`},
+		[]string{`getGitOpsDetails {"projectID":"p1"}`},
+		&GitOps{Enabled: true, URL: "https://git/x", Branch: "main", AuthType: GitAuthTypeBasic},
+	},
+	"EnableGitOps": {
+		action(func(ctx context.Context, c *Client) error { return c.EnableGitOps(ctx, "p1", gitOpsSpec) }),
+		[]string{`{"data":{"enableGitOps":true}}`},
+		[]string{`enableGitOps {"configurations":{"repoURL":"https://git/x","branch":"main","authType":"BASIC","userName":"u","password":"s"},"projectID":"p1"}`}, nil,
+	},
+	"UpdateGitOps": {
+		action(func(ctx context.Context, c *Client) error { return c.UpdateGitOps(ctx, "p1", gitOpsSpec) }),
+		[]string{`{"data":{"updateGitOps":true}}`},
+		[]string{`updateGitOps {"configurations":{"repoURL":"https://git/x","branch":"main","authType":"BASIC","userName":"u","password":"s"},"projectID":"p1"}`}, nil,
+	},
+	"DisableGitOps": {
+		action(func(ctx context.Context, c *Client) error { return c.DisableGitOps(ctx, "p1") }),
+		[]string{`{"data":{"disableGitOps":true}}`}, []string{`disableGitOps {"projectID":"p1"}`}, nil,
+	},
+	"GetImageRegistry": {
+		func(ctx context.Context, c *Client) (any, error) { return c.GetImageRegistry(ctx, "p1") },
+		[]string{`{"data":{"getImageRegistry":` + imageRegistryJSON + `}}`}, []string{`getImageRegistry {"projectID":"p1"}`}, &imageRegistry,
+	},
+	"UpdateImageRegistry": {
+		action(func(ctx context.Context, c *Client) error {
+			return c.UpdateImageRegistry(ctx, "p1", ImageRegistrySpec{Name: "r", Repository: "o", Type: ImageRegistryTypePrivate, SecretName: "s", SecretNamespace: "n"})
+		}),
+		[]string{`{"data":{"getImageRegistry":` + imageRegistryJSON + `}}`, `{"data":{"updateImageRegistry":{"imageRegistryID":"r1"}}}`},
+		[]string{
+			`getImageRegistry {"projectID":"p1"}`,
+			`updateImageRegistry {"id":"r1","info":{"imageRegistryName":"r","imageRepoName":"o","imageRegistryType":"private","secretName":"s","secretNamespace":"n","isDefault":false,"enableRegistry":true},"projectID":"p1"}`,
+		}, nil,
 	},
 
 	"RegisterInfrastructure": {
@@ -640,6 +681,12 @@ func TestMissingArguments(t *testing.T) {
 	fails("GetFault", second(client.GetFault(ctx, "p", "h", "c", "")))
 	fails("ListPredefinedExperiments", second(client.ListPredefinedExperiments(ctx, "p", "")))
 	fails("GetPredefinedExperiment", second(client.GetPredefinedExperiment(ctx, "p", "h", "")))
+	fails("GetGitOps", second(client.GetGitOps(ctx, "")))
+	fails("EnableGitOps", client.EnableGitOps(ctx, "p", GitOpsSpec{URL: "u", Branch: "b"}))
+	fails("UpdateGitOps", client.UpdateGitOps(ctx, "p", GitOpsSpec{URL: "u", Branch: "b", GitAuth: GitAuth{Type: GitAuthTypeToken}}))
+	fails("DisableGitOps", client.DisableGitOps(ctx, ""))
+	fails("GetImageRegistry", second(client.GetImageRegistry(ctx, "")))
+	fails("UpdateImageRegistry", client.UpdateImageRegistry(ctx, "p", ImageRegistrySpec{Name: "n", Repository: "r"}))
 	fails("RegisterInfrastructure", second(client.RegisterInfrastructure(ctx, "p", RegisterInfrastructureRequest{Name: "n", EnvironmentID: "e"})))
 	fails("GetInfrastructure", second(client.GetInfrastructure(ctx, "p", "")))
 	fails("ListInfrastructures", second(client.ListInfrastructures(ctx, "", ListInfrastructuresRequest{})))

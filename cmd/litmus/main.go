@@ -40,6 +40,7 @@ type options struct {
 	experimentID, runID, notifyID              string
 	userID, email, role                        string
 	hubID, category                            string
+	repository, secret                         string
 	url, branch, auth, sshKeyFile              string
 	tags                                       stringList
 	set                                        map[string]bool
@@ -221,6 +222,34 @@ var commands = map[string]command{
 	"generate-ssh-key": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
 		return c.GenerateSSHKey(ctx)
 	},
+	"get-gitops": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetGitOps(ctx, o.projectID)
+	},
+	"enable-gitops": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		auth, err := gitAuth(o)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.EnableGitOps(ctx, o.projectID, litmus.GitOpsSpec{URL: o.url, Branch: o.branch, GitAuth: auth})
+	},
+	"update-gitops": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		auth, err := gitAuth(o)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.UpdateGitOps(ctx, o.projectID, litmus.GitOpsSpec{URL: o.url, Branch: o.branch, GitAuth: auth})
+	},
+	"disable-gitops": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DisableGitOps(ctx, o.projectID)
+	},
+	"get-image-registry": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetImageRegistry(ctx, o.projectID)
+	},
+	"update-image-registry": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.UpdateImageRegistry(ctx, o.projectID, litmus.ImageRegistrySpec{
+			Name: o.name, Repository: o.repository, Type: litmus.ImageRegistryType(o.kind), SecretName: o.secret, SecretNamespace: o.namespace,
+		})
+	},
 	"list-environments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListEnvironments(ctx, o.projectID, litmus.ListEnvironmentsRequest{Filter: &litmus.EnvironmentFilter{
 			Name: o.name, Description: o.description, Type: litmus.EnvironmentType(o.kind), Tags: o.tags,
@@ -391,6 +420,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.userID, "user-id", "", "user ID")
 	flags.StringVar(&o.hubID, "hub-id", "", "hub ID")
 	flags.StringVar(&o.category, "category", "", "category of a fault, as printed by list-faults")
+	flags.StringVar(&o.repository, "repository", "", "account in the image registry")
+	flags.StringVar(&o.secret, "secret", "", "pull secret of a private image registry")
 	flags.StringVar(&o.url, "url", "", "URL of a git repository or, for a remote hub, of a zip file")
 	flags.StringVar(&o.branch, "branch", "", "branch of a git repository")
 	flags.StringVar(&o.auth, "auth", "", "login to a git repository: NONE, TOKEN (LITMUS_CHAOS_GIT_TOKEN), BASIC (-username and LITMUS_CHAOS_GIT_PASSWORD) or SSH (-ssh-key-file)")
@@ -399,14 +430,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.role, "role", "", "role in the project (Owner, Executor or Viewer) or, to create a user, admin or user")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")
 	flags.StringVar(&o.description, "description", "", "description to set or filter by")
-	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD), probe type (httpProbe, cmdProbe, promProbe or k8sProbe) or schedule type (CRON or NON_CRON)")
+	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD), probe type (httpProbe, cmdProbe, promProbe or k8sProbe), schedule type (CRON or NON_CRON) or image registry type (public or private)")
 	flags.StringVar(&o.experimentID, "experiment-id", "", "experiment ID")
 	flags.StringVar(&o.runID, "run-id", "", "experiment run ID")
 	flags.StringVar(&o.notifyID, "notify-id", "", "notify ID, as printed by run-experiment")
 	flags.StringVar(&o.mode, "mode", "", "probe mode: SOT, EOT, Edge, Continuous or OnChaos")
 	flags.StringVar(&o.file, "file", "", "JSON file with a probe, as printed by get-probe, or with the manifest of an experiment")
 	flags.StringVar(&o.scope, "scope", "", "infrastructure scope: cluster or namespace")
-	flags.StringVar(&o.namespace, "namespace", "", "namespace to install the agent in")
+	flags.StringVar(&o.namespace, "namespace", "", "namespace to install the agent in, or of the secret of an image registry")
 	flags.StringVar(&o.serviceAccount, "service-account", "", "service account of the agent")
 	flags.Var(&o.tags, "tag", "tag; repeat for more")
 	if err := flags.Parse(args[1:]); err != nil {

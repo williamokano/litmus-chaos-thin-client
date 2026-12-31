@@ -806,3 +806,66 @@ func TestIntegrationSSHKey(t *testing.T) {
 		t.Errorf("public key = %q", key.Public)
 	}
 }
+
+func TestIntegrationGitOps(t *testing.T) {
+	const url = "http://git/cgi-bin/git/repo.git" // from dev/git-server.sh
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+
+	expect := func(want GitOps) {
+		t.Helper()
+		got, err := c.GetGitOps(t.Context(), project.ID)
+		must(t, err)
+		if *got != want {
+			t.Errorf("GitOps = %+v, want %+v", *got, want)
+		}
+	}
+	expect(GitOps{})
+	must(t, c.DisableGitOps(t.Context(), project.ID))
+
+	byToken := GitOpsSpec{URL: url, Branch: "main", GitAuth: GitAuth{Type: GitAuthTypeToken, Token: "wrong"}}
+	if err := c.UpdateGitOps(t.Context(), project.ID, byToken); err == nil {
+		t.Error("GitOps was updated before enabling it")
+	}
+	if err := c.EnableGitOps(t.Context(), project.ID, byToken); err == nil || !strings.Contains(err.Error(), "authentication required") {
+		t.Errorf("wrong token: got %v", err)
+	}
+	expect(GitOps{})
+
+	byToken.Token = "secret"
+	err := c.EnableGitOps(t.Context(), project.ID, byToken)
+	if err != nil && strings.Contains(err.Error(), "is a directory") {
+		t.Skip("this Litmus cannot enable GitOps: https://github.com/litmuschaos/litmus/issues/5602")
+	}
+	must(t, err)
+	expect(GitOps{Enabled: true, URL: url, Branch: "main", AuthType: GitAuthTypeToken})
+
+	must(t, c.UpdateGitOps(t.Context(), project.ID, GitOpsSpec{
+		URL: url, Branch: "other", GitAuth: GitAuth{Type: GitAuthTypeBasic, Username: "litmus", Password: "secret"},
+	}))
+	expect(GitOps{Enabled: true, URL: url, Branch: "other", AuthType: GitAuthTypeBasic})
+	must(t, c.DisableGitOps(t.Context(), project.ID))
+	expect(GitOps{})
+}
+
+func TestIntegrationImageRegistry(t *testing.T) {
+	c := admin(t)
+	project := newProject(t, c)
+	defer func() { must(t, c.DeleteProject(t.Context(), project.ID)) }()
+
+	registry, err := c.GetImageRegistry(t.Context(), project.ID)
+	must(t, err)
+	if registry.ID == "" || !registry.Spec.IsDefault || registry.Spec.Repository != "litmuschaos" || registry.Spec.Type != ImageRegistryTypePublic {
+		t.Errorf("registry = %+v", registry)
+	}
+	want := ImageRegistrySpec{
+		Name: "registry.example.com", Repository: "chaos", Type: ImageRegistryTypePrivate, SecretName: "pull", SecretNamespace: "litmus",
+	}
+	must(t, c.UpdateImageRegistry(t.Context(), project.ID, want))
+	updated, err := c.GetImageRegistry(t.Context(), project.ID)
+	must(t, err)
+	if updated.ID != registry.ID || updated.Spec != want {
+		t.Errorf("registry = %+v", updated)
+	}
+}
