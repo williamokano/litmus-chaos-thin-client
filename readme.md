@@ -190,6 +190,23 @@ Every import changes to `github.com/williamokano/litmus-chaos-thin-client`, pack
 | `ListEnvironments(…)` returning a slice           | `ListEnvironments(ctx, …)` returning a page and total |
 | `UpdateEnvironmentRequest` with plain fields      | pointers: nil keeps the current value                 |
 
+## Code layout
+
+The client is one package at the root of the module, with a file per resource
+(`project.go`, `probe.go`, `hub.go`…) that holds both its types and its methods. Other
+well-known Go clients are laid out the same way:
+
+- [slack-go/slack](https://github.com/slack-go/slack), the closest match: one package at
+  the root, a file per area, and the methods directly on `Client`.
+- [digitalocean/godo](https://github.com/digitalocean/godo): one package at the root and a
+  file per resource, with the methods grouped in services such as `client.Droplets`.
+- [google/go-github](https://github.com/google/go-github): like godo, but the package is
+  in the `github` folder.
+
+The command line is separate. `cmd/litmus/main.go` maps each command to its handler, and
+`cmd/litmus/internal/handlers` implements them, in files named after those of the client.
+To add a command, write a `Handler` there and add it to the map.
+
 ## Development
 
 ```shell
