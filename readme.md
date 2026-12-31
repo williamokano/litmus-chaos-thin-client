@@ -68,13 +68,14 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 | Users          | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password |
 | Environments   | create, get, list, update, delete                                                                            |
 | Infrastructure | register, get, list, get the manifest of the agent, delete                                                   |
+| Hubs           | create from git or a zip file, get, list, update, sync, delete; list and get their faults and experiments; create an SSH key |
 | Probes         | create, get, list, update, delete, get the manifest                                                          |
 | Experiments    | create, get, list, update, run, pause and resume a schedule, delete                                          |
 | Runs           | get, find by notify ID, list, stop, delete                                                                   |
 
-Hubs and GitOps are not covered. Compared with
+GitOps is not covered. Compared with
 [litmusctl](https://github.com/litmuschaos/litmusctl), this client can also create and
-update probes, update environments, pause schedules, and stop, follow and delete runs.
+update probes, update environments and hubs, pause schedules, and stop, follow and delete runs.
 It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 
 ### Litmus behaviour worth knowing
@@ -97,6 +98,9 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
   such as `https://litmus.example.com/api`.
 - HTTP probes never return the body, body path or content type of a POST request. Set
   them again when updating such a probe, or they are lost.
+- Creating a hub reports success even if Litmus cannot clone the repository. Check
+  `IsAvailable` afterwards. For hubs from a zip file it is always false.
+- Updating a hub replaces everything, so send the credentials again.
 - Creating, updating and running experiments needs an infrastructure whose agent is
   connected.
 - Manifests of experiments are JSON. Convert YAML with `yq -o json`. Keep the
@@ -128,6 +132,9 @@ read -rs LITMUS_CHAOS_NEW_PASSWORD && export LITMUS_CHAOS_NEW_PASSWORD
 go run ./cmd/litmus update-password
 unset LITMUS_CHAOS_NEW_PASSWORD
 ```
+
+The secrets for private git repositories come from `LITMUS_CHAOS_GIT_TOKEN`,
+`LITMUS_CHAOS_GIT_PASSWORD` or the file in `-ssh-key-file`, depending on `-auth`.
 
 Probes are read and written as JSON, so one can be edited and sent back:
 

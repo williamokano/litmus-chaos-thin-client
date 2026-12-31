@@ -41,7 +41,11 @@ func write(t *testing.T, content string) string {
 func TestCommands(t *testing.T) {
 	t.Setenv("LITMUS_CHAOS_PASSWORD", "old")
 	t.Setenv("LITMUS_CHAOS_NEW_PASSWORD", "new")
+	t.Setenv("LITMUS_CHAOS_GIT_TOKEN", "git-token")
 	const (
+		hub = `{"data":{"listChaosHub":[{"id":"x","totalFaults":"0","totalExperiments":"0"}],"addChaosHub":{"id":"x"},"addRemoteChaosHub":{"id":"x"},` +
+			`"updateChaosHub":{},"syncChaosHub":"","deleteChaosHub":true,"listChaosFaults":[],"getChaosFault":{"fault":"f"},` +
+			`"listPredefinedExperiments":[],"getPredefinedExperiment":[{}],"generateSSHKey":{}}}`
 		data           = `{"data":{"id":"x","projectID":"x"},"userID":"x"}`
 		environment    = `{"data":{"getEnvironment":{},"createEnvironment":{},"listEnvironments":{},"updateEnvironment":"","deleteEnvironment":""}}`
 		infrastructure = `{"data":{"listInfras":{"infras":[{}]},"registerInfra":{},"getInfraManifest":"---","deleteInfra":"","getServerVersion":{"value":"3"}}}`
@@ -50,6 +54,7 @@ func TestCommands(t *testing.T) {
 			`"updateChaosExperiment":{},"runChaosExperiment":{"notifyID":"n"},"updateCronExperimentState":true,"deleteChaosExperiment":true,` +
 			`"listExperimentRun":{},"getExperimentRun":{},"stopExperimentRuns":true}}`
 	)
+	keyFile := write(t, "key")
 	manifestFile := write(t, `{"metadata":{"name":"exp"}}`)
 	probeFile := write(t, `{"name":"n","type":"cmdProbe","createdAt":1,"kubernetesCMDProperties":{"command":"ls"}}`)
 	for name, test := range map[string]struct {
@@ -58,30 +63,42 @@ func TestCommands(t *testing.T) {
 		request  string // a part of it
 		silent   bool
 	}{
-		"list-projects":      {data, []string{"-name", "a"}, "/auth/list_projects", false},
-		"get-project":        {data, []string{"-project-id", "p"}, "/auth/get_project/p", false},
-		"create-project":     {data, []string{"-name", "a", "-tag", "x", "-tag", "y"}, `"tags":["x","y"]`, false},
-		"rename-project":     {data, []string{"-project-id", "p", "-name", "b"}, `"projectName":"b"`, true},
-		"delete-project":     {data, []string{"-project-id", "p"}, "/auth/delete_project/p", true},
-		"list-members":       {`{"data":[]}`, []string{"-project-id", "p"}, "/auth/get_project_members/p/all", false},
-		"list-users":         {`[]`, nil, "/auth/users", false},
-		"find-user":          {data, []string{"-username", "u"}, "/auth/get_user/x", false},
-		"invite-member":      {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Viewer"}, `"role":"Viewer"`, true},
-		"update-member-role": {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Owner"}, `"role":"Owner"`, true},
-		"remove-member":      {data, []string{"-project-id", "p", "-user-id", "u"}, `"userID":"u"`, true},
-		"list-invitations":   {`{"data":[]}`, nil, "/auth/list_invitations", false},
-		"accept-invitation":  {data, []string{"-project-id", "p"}, "/auth/accept_invitation", true},
-		"decline-invitation": {data, []string{"-project-id", "p"}, "/auth/decline_invitation", true},
-		"leave-project":      {data, []string{"-project-id", "p"}, "/auth/leave_project", true},
-		"get-user":           {data, []string{"-user-id", "u"}, "/auth/get_user/u", false},
-		"create-user":        {data, []string{"-username", "u", "-role", "user", "-email", "e"}, `{"username":"u","password":"new","role":"user","email":"e"}`, false},
-		"deactivate-user":    {data, []string{"-username", "u"}, `"isDeactivate":true`, true},
-		"reactivate-user":    {data, []string{"-username", "u"}, `"isDeactivate":false`, true},
-		"reset-password":     {data, []string{"-username", "u"}, `"newPassword":"new"`, true},
-		"update-password":    {data, nil, `"oldPassword":"old"`, true},
-		"update-profile":     {data, []string{"-email", "e"}, `{"email":"e"}`, true},
-		"list-environments":  {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
-		"get-environment":    {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
+		"list-projects":               {data, []string{"-name", "a"}, "/auth/list_projects", false},
+		"get-project":                 {data, []string{"-project-id", "p"}, "/auth/get_project/p", false},
+		"create-project":              {data, []string{"-name", "a", "-tag", "x", "-tag", "y"}, `"tags":["x","y"]`, false},
+		"rename-project":              {data, []string{"-project-id", "p", "-name", "b"}, `"projectName":"b"`, true},
+		"delete-project":              {data, []string{"-project-id", "p"}, "/auth/delete_project/p", true},
+		"list-members":                {`{"data":[]}`, []string{"-project-id", "p"}, "/auth/get_project_members/p/all", false},
+		"list-users":                  {`[]`, nil, "/auth/users", false},
+		"find-user":                   {data, []string{"-username", "u"}, "/auth/get_user/x", false},
+		"invite-member":               {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Viewer"}, `"role":"Viewer"`, true},
+		"update-member-role":          {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Owner"}, `"role":"Owner"`, true},
+		"remove-member":               {data, []string{"-project-id", "p", "-user-id", "u"}, `"userID":"u"`, true},
+		"list-invitations":            {`{"data":[]}`, nil, "/auth/list_invitations", false},
+		"accept-invitation":           {data, []string{"-project-id", "p"}, "/auth/accept_invitation", true},
+		"decline-invitation":          {data, []string{"-project-id", "p"}, "/auth/decline_invitation", true},
+		"leave-project":               {data, []string{"-project-id", "p"}, "/auth/leave_project", true},
+		"get-user":                    {data, []string{"-user-id", "u"}, "/auth/get_user/u", false},
+		"create-user":                 {data, []string{"-username", "u", "-role", "user", "-email", "e"}, `{"username":"u","password":"new","role":"user","email":"e"}`, false},
+		"deactivate-user":             {data, []string{"-username", "u"}, `"isDeactivate":true`, true},
+		"reactivate-user":             {data, []string{"-username", "u"}, `"isDeactivate":false`, true},
+		"reset-password":              {data, []string{"-username", "u"}, `"newPassword":"new"`, true},
+		"update-password":             {data, nil, `"oldPassword":"old"`, true},
+		"update-profile":              {data, []string{"-email", "e"}, `{"email":"e"}`, true},
+		"list-hubs":                   {hub, []string{"-project-id", "p", "-name", "n"}, `"chaosHubName":"n"`, false},
+		"get-hub":                     {hub, []string{"-project-id", "p", "-hub-id", "x"}, `"chaosHubIDs":["x"]`, false},
+		"create-hub":                  {hub, []string{"-project-id", "p", "-name", "n", "-url", "u", "-branch", "b", "-auth", "TOKEN"}, `"authType":"TOKEN","token":"git-token"`, false},
+		"create-remote-hub":           {hub, []string{"-project-id", "p", "-name", "n", "-url", "u"}, `"repoURL":"u"`, false},
+		"update-hub":                  {hub, []string{"-project-id", "p", "-hub-id", "h", "-name", "n", "-url", "u", "-branch", "b", "-auth", "SSH", "-ssh-key-file", keyFile}, `"sshPrivateKey":"key"`, true},
+		"sync-hub":                    {hub, []string{"-project-id", "p", "-hub-id", "h"}, `syncChaosHub`, true},
+		"delete-hub":                  {hub, []string{"-project-id", "p", "-hub-id", "h"}, `deleteChaosHub`, true},
+		"list-faults":                 {hub, []string{"-project-id", "p", "-hub-id", "h"}, `listChaosFaults`, false},
+		"get-fault":                   {hub, []string{"-project-id", "p", "-hub-id", "h", "-category", "c", "-name", "f"}, `{"category":"c","experimentName":"f","hubID":"h"}`, false},
+		"list-predefined-experiments": {hub, []string{"-project-id", "p", "-hub-id", "h"}, `listPredefinedExperiments`, false},
+		"get-predefined-experiment":   {hub, []string{"-project-id", "p", "-hub-id", "h", "-name", "e"}, `"names":["e"]`, false},
+		"generate-ssh-key":            {hub, nil, `generateSSHKey`, false},
+		"list-environments":           {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
+		"get-environment":             {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
 		"create-environment": {
 			environment, []string{"-project-id", "p", "-name", "a b", "-type", "PROD"}, `"environmentID":"a_b"`, false,
 		},
@@ -167,16 +184,18 @@ func TestGetExperimentRunByNotifyID(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no command":       nil,
-		"unknown command":  {"bogus"},
-		"unknown flag":     {"list-users", "-bogus"},
-		"extra argument":   {"list-users", "extra"},
-		"invalid host":     {"list-users", "-host", "nowhere"},
-		"missing argument": {"get-project"},
-		"no new password":  {"reset-password", "-username", "u"},
-		"missing file":     {"create-probe", "-project-id", "p", "-file", "nowhere"},
-		"missing manifest": {"create-experiment", "-project-id", "p", "-infrastructure-id", "i", "-file", "nowhere"},
-		"typo in probe":    {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},
+		"no command":             nil,
+		"unknown command":        {"bogus"},
+		"unknown flag":           {"list-users", "-bogus"},
+		"extra argument":         {"list-users", "extra"},
+		"invalid host":           {"list-users", "-host", "nowhere"},
+		"missing argument":       {"get-project"},
+		"no SSH key file":        {"create-hub", "-auth", "SSH", "-ssh-key-file", "none"},
+		"no SSH key file either": {"update-hub", "-auth", "SSH", "-ssh-key-file", "none"},
+		"no new password":        {"reset-password", "-username", "u"},
+		"missing file":           {"create-probe", "-project-id", "p", "-file", "nowhere"},
+		"missing manifest":       {"create-experiment", "-project-id", "p", "-infrastructure-id", "i", "-file", "nowhere"},
+		"typo in probe":          {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},
 	} {
 		if output, request, err := execute(t, `{}`, args...); err == nil || output != "" || request != "" {
 			t.Errorf("%s: output = %q, request = %q, error = %v", name, output, request, err)
