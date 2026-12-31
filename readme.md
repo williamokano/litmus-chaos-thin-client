@@ -64,7 +64,7 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 | Area           | Operations                                                                                                                   |
 |----------------|------------------------------------------------------------------------------------------------------------------------------|
 | Projects       | create, get, list, rename, delete                                                                                            |
-| Members        | list, list who can be invited, invite, change role, remove; accept, decline and list own invitations; leave                  |
+| Members        | list, list who can be invited, invite, change role, remove; accept, decline and list own invitations; get own role; leave    |
 | Users          | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password                 |
 | API tokens     | create, list, delete; log out                                                                                                |
 | Statistics     | experiments by resiliency score, runs by phase, infrastructures by state                                                     |
@@ -87,8 +87,10 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 
 - A user has to change their initial password before creating projects, the default
   admin included.
-- Getting a project that does not exist answers a generic server error, so it cannot be
-  told apart with `ErrNotFound`.
+- Getting a project that does not exist never answers `ErrNotFound`. Admins get a generic
+  server error, and other users the same "unauthorized" as for a project they are not a
+  member of. `GetProjectRole` can tell, for any user: it answers `ErrNotFound` for a
+  missing project, and an empty role for one the user is not a member of.
 - In the list of members, the username of whoever created the project is their display
   name, which is empty for the default admin. Rely on the user ID.
 - Environment IDs are unique across all projects. The default ID comes from the name,

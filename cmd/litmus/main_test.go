@@ -148,6 +148,10 @@ func TestCommands(t *testing.T) {
 			data, "-project-id p",
 			`POST /auth/decline_invitation {"projectID":"p"}`, true,
 		},
+		"get-project-role": {
+			`{"role":"Owner"}`, "-project-id p",
+			`GET /auth/get_project_role/p`, false,
+		},
 		"leave-project": {
 			data, "-project-id p",
 			`GET /auth/get_project_role/p, then POST /auth/leave_project {"projectID":"p"}`, true,

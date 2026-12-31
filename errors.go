@@ -10,8 +10,9 @@ import (
 
 // ErrNotFound matches, through [errors.Is], an [APIError] for a missing resource.
 //
-// Litmus answers a generic server error for a project that does not exist, so
-// [Client.GetProject] never returns it.
+// [Client.GetProject] never returns it: for a project that does not exist, Litmus answers
+// a generic server error to admins, and to other users the same "unauthorized" as for a
+// project they are not a member of. Use [Client.GetProjectRole] to tell.
 var ErrNotFound = errors.New("not found")
 
 // ErrMissingArgument is returned, without calling the server, when a mandatory

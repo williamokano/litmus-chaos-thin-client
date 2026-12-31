@@ -208,6 +208,14 @@ func TestErrors(t *testing.T) {
 			400, `{"error":"user does not exist","errorDescription":""}`, getUser,
 			APIError{StatusCode: 400, Code: "user does not exist"}, true,
 		},
+		"project not found": {
+			400, `{"error":"project does not exist","errorDescription":"This project does not exist"}`,
+			func(ctx context.Context, c *Client) error {
+				_, err := c.GetProjectRole(ctx, "p")
+				return err
+			},
+			APIError{StatusCode: 400, Code: "project does not exist", Message: "This project does not exist"}, true,
+		},
 		"proxy": {502, `<html>`, getUser, APIError{StatusCode: 502, Message: "Bad Gateway"}, false},
 		"graphql not found": {
 			200, `{"errors":[{"message":"mongo: no documents in result"}],"data":{"getEnvironment":null}}`, getEnvironment,

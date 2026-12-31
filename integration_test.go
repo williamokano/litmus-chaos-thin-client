@@ -164,6 +164,15 @@ func TestIntegrationMembers(t *testing.T) {
 
 	check := func(step string, role MemberRole, state InvitationState) {
 		t.Helper()
+		var active MemberRole
+		if state == InvitationAccepted {
+			active = role
+		}
+		got, err := own.GetProjectRole(t.Context(), project.ID)
+		must(t, err)
+		if got != active {
+			t.Errorf("%s: own role = %q, want %q", step, got, active)
+		}
 		members, err := c.ListMembers(t.Context(), project.ID)
 		must(t, err)
 		for _, member := range members {
@@ -728,6 +737,12 @@ func TestIntegrationDocumentedQuirks(t *testing.T) {
 	c := admin(t)
 	first, second := newProject(t, c), newProject(t, c)
 	defer func() { must(t, c.DeleteProject(t.Context(), second.ID)) }()
+	_, stranger := newUser(t, c)
+	role, err := stranger.GetProjectRole(t.Context(), first.ID)
+	must(t, err)
+	if role != "" {
+		t.Errorf("role of a stranger = %q", role)
+	}
 
 	request := CreateEnvironmentRequest{Name: rand.Text(), Type: EnvironmentTypeProd}
 	environment, err := c.CreateEnvironment(t.Context(), first.ID, request)
@@ -761,6 +776,17 @@ func TestIntegrationDocumentedQuirks(t *testing.T) {
 	}
 	if _, err := c.GetProject(t.Context(), first.ID); !hasStatus(err, http.StatusInternalServerError) || errors.Is(err, ErrNotFound) {
 		t.Errorf("getting a missing project: got %v", err)
+	}
+	if _, err := stranger.GetProject(t.Context(), first.ID); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("getting a missing project as a stranger: got %v", err)
+	}
+	if _, err := stranger.ListMembers(t.Context(), first.ID); !hasStatus(err, http.StatusUnauthorized) {
+		t.Errorf("listing the members of a missing project as a stranger: got %v", err)
+	}
+	for name, client := range map[string]*Client{"admin": c, "stranger": stranger} {
+		if _, err := client.GetProjectRole(t.Context(), first.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("role of the %s in a missing project: got %v", name, err)
+		}
 	}
 }
 
