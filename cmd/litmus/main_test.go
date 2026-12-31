@@ -39,6 +39,8 @@ func write(t *testing.T, content string) string {
 }
 
 func TestCommands(t *testing.T) {
+	t.Setenv("LITMUS_CHAOS_PASSWORD", "old")
+	t.Setenv("LITMUS_CHAOS_NEW_PASSWORD", "new")
 	const (
 		data           = `{"data":{"id":"x","projectID":"x"},"userID":"x"}`
 		environment    = `{"data":{"getEnvironment":{},"createEnvironment":{},"listEnvironments":{},"updateEnvironment":"","deleteEnvironment":""}}`
@@ -56,16 +58,30 @@ func TestCommands(t *testing.T) {
 		request  string // a part of it
 		silent   bool
 	}{
-		"list-projects":     {data, []string{"-name", "a"}, "/auth/list_projects", false},
-		"get-project":       {data, []string{"-project-id", "p"}, "/auth/get_project/p", false},
-		"create-project":    {data, []string{"-name", "a", "-tag", "x", "-tag", "y"}, `"tags":["x","y"]`, false},
-		"rename-project":    {data, []string{"-project-id", "p", "-name", "b"}, `"projectName":"b"`, true},
-		"delete-project":    {data, []string{"-project-id", "p"}, "/auth/delete_project/p", true},
-		"list-members":      {`{"data":[]}`, []string{"-project-id", "p"}, "/auth/get_project_members/p/all", false},
-		"list-users":        {`[]`, nil, "/auth/users", false},
-		"find-user":         {data, []string{"-username", "u"}, "/auth/get_user/x", false},
-		"list-environments": {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
-		"get-environment":   {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
+		"list-projects":      {data, []string{"-name", "a"}, "/auth/list_projects", false},
+		"get-project":        {data, []string{"-project-id", "p"}, "/auth/get_project/p", false},
+		"create-project":     {data, []string{"-name", "a", "-tag", "x", "-tag", "y"}, `"tags":["x","y"]`, false},
+		"rename-project":     {data, []string{"-project-id", "p", "-name", "b"}, `"projectName":"b"`, true},
+		"delete-project":     {data, []string{"-project-id", "p"}, "/auth/delete_project/p", true},
+		"list-members":       {`{"data":[]}`, []string{"-project-id", "p"}, "/auth/get_project_members/p/all", false},
+		"list-users":         {`[]`, nil, "/auth/users", false},
+		"find-user":          {data, []string{"-username", "u"}, "/auth/get_user/x", false},
+		"invite-member":      {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Viewer"}, `"role":"Viewer"`, true},
+		"update-member-role": {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Owner"}, `"role":"Owner"`, true},
+		"remove-member":      {data, []string{"-project-id", "p", "-user-id", "u"}, `"userID":"u"`, true},
+		"list-invitations":   {`{"data":[]}`, nil, "/auth/list_invitations", false},
+		"accept-invitation":  {data, []string{"-project-id", "p"}, "/auth/accept_invitation", true},
+		"decline-invitation": {data, []string{"-project-id", "p"}, "/auth/decline_invitation", true},
+		"leave-project":      {data, []string{"-project-id", "p"}, "/auth/leave_project", true},
+		"get-user":           {data, []string{"-user-id", "u"}, "/auth/get_user/u", false},
+		"create-user":        {data, []string{"-username", "u", "-role", "user", "-email", "e"}, `{"username":"u","password":"new","role":"user","email":"e"}`, false},
+		"deactivate-user":    {data, []string{"-username", "u"}, `"isDeactivate":true`, true},
+		"reactivate-user":    {data, []string{"-username", "u"}, `"isDeactivate":false`, true},
+		"reset-password":     {data, []string{"-username", "u"}, `"newPassword":"new"`, true},
+		"update-password":    {data, nil, `"oldPassword":"old"`, true},
+		"update-profile":     {data, []string{"-email", "e"}, `{"email":"e"}`, true},
+		"list-environments":  {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
+		"get-environment":    {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
 		"create-environment": {
 			environment, []string{"-project-id", "p", "-name", "a b", "-type", "PROD"}, `"environmentID":"a_b"`, false,
 		},
@@ -157,6 +173,7 @@ func TestUsageErrors(t *testing.T) {
 		"extra argument":   {"list-users", "extra"},
 		"invalid host":     {"list-users", "-host", "nowhere"},
 		"missing argument": {"get-project"},
+		"no new password":  {"reset-password", "-username", "u"},
 		"missing file":     {"create-probe", "-project-id", "p", "-file", "nowhere"},
 		"missing manifest": {"create-experiment", "-project-id", "p", "-infrastructure-id", "i", "-file", "nowhere"},
 		"typo in probe":    {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},

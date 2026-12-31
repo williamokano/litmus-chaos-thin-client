@@ -83,6 +83,8 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
   admin included.
 - Getting a project that does not exist answers a generic server error, so it cannot be
   told apart with `ErrNotFound`.
+- In the list of members, the username of whoever created the project is their display
+  name, which is empty for the default admin. Rely on the user ID.
 - Environment IDs are unique across all projects. The default ID comes from the name,
   so set `ID` when names can repeat.
 - Deleting a project leaves its environments behind, out of reach and with their IDs
@@ -115,6 +117,16 @@ export LITMUS_CHAOS_TOKEN=... # or LITMUS_CHAOS_USERNAME and LITMUS_CHAOS_PASSWO
 
 go run ./cmd/litmus list-projects
 go run ./cmd/litmus create-environment -project-id "$ID" -name staging -type NON_PROD -tag team-a
+```
+
+Run it without arguments to list the commands. Passwords to set come from
+`LITMUS_CHAOS_NEW_PASSWORD`, to keep them out of the process list. Read it from a prompt
+to keep it out of the shell history too:
+
+```shell
+read -rs LITMUS_CHAOS_NEW_PASSWORD && export LITMUS_CHAOS_NEW_PASSWORD
+go run ./cmd/litmus update-password
+unset LITMUS_CHAOS_NEW_PASSWORD
 ```
 
 Probes are read and written as JSON, so one can be edited and sent back:
