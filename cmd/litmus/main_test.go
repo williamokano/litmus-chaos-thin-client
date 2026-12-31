@@ -204,7 +204,7 @@ func TestCommands(t *testing.T) {
 		},
 		"create-hub": {
 			hub, "-project-id p -name n -description d -tag t1 -tag t2 -url u -branch b -auth TOKEN",
-			`addChaosHub {"projectID":"p","request":{"name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","repoBranch":"b","authType":"TOKEN","token":"git-token","password":"git-password","isPrivate":true,"remoteHub":""}}`, false,
+			`addChaosHub {"projectID":"p","request":{"name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","repoBranch":"b","authType":"TOKEN","token":"git-token","isPrivate":true,"remoteHub":""}}`, false,
 		},
 		"create-remote-hub": {
 			hub, "-project-id p -name n -description d -tag t1 -tag t2 -url u",
@@ -212,7 +212,7 @@ func TestCommands(t *testing.T) {
 		},
 		"update-hub": {
 			hub, "-project-id p -hub-id h -name n -description d -tag t1 -tag t2 -url u -branch b -auth SSH -ssh-key-file key",
-			`updateChaosHub {"projectID":"p","request":{"id":"h","name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","repoBranch":"b","authType":"SSH","token":"git-token","password":"git-password","sshPrivateKey":"key","isPrivate":true,"remoteHub":""}}`, true,
+			`updateChaosHub {"projectID":"p","request":{"id":"h","name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","repoBranch":"b","authType":"SSH","sshPrivateKey":"key","isPrivate":true,"remoteHub":""}}`, true,
 		},
 		"sync-hub": {
 			hub, "-project-id p -hub-id h",
@@ -249,11 +249,11 @@ func TestCommands(t *testing.T) {
 		},
 		"enable-gitops": {
 			git, "-project-id p -url u -branch b -auth BASIC -username me",
-			`enableGitOps {"configurations":{"repoURL":"u","branch":"b","authType":"BASIC","token":"git-token","userName":"me","password":"git-password"},"projectID":"p"}`, true,
+			`enableGitOps {"configurations":{"repoURL":"u","branch":"b","authType":"BASIC","userName":"me","password":"git-password"},"projectID":"p"}`, true,
 		},
 		"update-gitops": {
 			git, "-project-id p -url u -branch b -auth BASIC -username me",
-			`updateGitOps {"configurations":{"repoURL":"u","branch":"b","authType":"BASIC","token":"git-token","userName":"me","password":"git-password"},"projectID":"p"}`, true,
+			`updateGitOps {"configurations":{"repoURL":"u","branch":"b","authType":"BASIC","userName":"me","password":"git-password"},"projectID":"p"}`, true,
 		},
 		"disable-gitops": {
 			git, "-project-id p",
@@ -491,6 +491,18 @@ func TestGetExperimentRunByNotifyID(t *testing.T) {
 	_, request, err := execute(t, `{"data":{"getExperimentRun":{}}}`, "get-experiment-run", "-project-id", "p", "-notify-id", "n")
 	if err != nil || !strings.Contains(request, `"notifyID":"n"`) {
 		t.Errorf("request = %s, error = %v", request, err)
+	}
+}
+
+func TestPublicHubSendsNoSecrets(t *testing.T) {
+	t.Setenv("LITMUS_CHAOS_GIT_TOKEN", "git-token")
+	t.Setenv("LITMUS_CHAOS_GIT_PASSWORD", "git-password")
+	for _, auth := range []string{"", "NONE"} {
+		_, request, err := execute(t, `{"data":{"addChaosHub":{"id":"x"}}}`,
+			"create-hub", "-project-id", "p", "-name", "n", "-url", "u", "-branch", "b", "-auth", auth)
+		if err != nil || !strings.Contains(request, `"authType":"NONE","isPrivate":false`) {
+			t.Errorf("-auth %q: request = %s, error = %v", auth, request, err)
+		}
 	}
 }
 
