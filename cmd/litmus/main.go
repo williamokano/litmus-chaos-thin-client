@@ -18,6 +18,10 @@ import (
 	litmus "github.com/williamokano/litmus-chaos-thin-client"
 )
 
+// newPassword is the variable with the password to set. It is not a flag because those
+// show in the process list.
+const newPassword = "LITMUS_CHAOS_NEW_PASSWORD"
+
 // stringList is a flag that can be repeated.
 type stringList []string
 
@@ -34,6 +38,7 @@ type options struct {
 	scope, namespace, serviceAccount           string
 	mode, file                                 string
 	experimentID, runID, notifyID              string
+	userID, email, role                        string
 	tags                                       stringList
 	set                                        map[string]bool
 }
@@ -92,11 +97,55 @@ var commands = map[string]command{
 	"list-members": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListMembers(ctx, o.projectID)
 	},
+	"invite-member": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.InviteMember(ctx, o.projectID, o.userID, litmus.MemberRole(o.role))
+	},
+	"update-member-role": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.UpdateMemberRole(ctx, o.projectID, o.userID, litmus.MemberRole(o.role))
+	},
+	"remove-member": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.RemoveMember(ctx, o.projectID, o.userID)
+	},
+	"list-invitations": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return c.ListInvitations(ctx)
+	},
+	"accept-invitation": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.AcceptInvitation(ctx, o.projectID)
+	},
+	"decline-invitation": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeclineInvitation(ctx, o.projectID)
+	},
+	"leave-project": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.LeaveProject(ctx, o.projectID)
+	},
 	"list-users": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
 		return c.ListUsers(ctx)
 	},
 	"find-user": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.FindUserByUsername(ctx, o.username)
+	},
+	"get-user": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetUser(ctx, o.userID)
+	},
+	"create-user": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.CreateUser(ctx, litmus.CreateUserRequest{
+			Username: o.username, Password: os.Getenv(newPassword), Role: litmus.Role(o.role), Email: o.email, Name: o.name,
+		})
+	},
+	"deactivate-user": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeactivateUser(ctx, o.username)
+	},
+	"reactivate-user": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.ReactivateUser(ctx, o.username)
+	},
+	"reset-password": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.ResetPassword(ctx, o.username, os.Getenv(newPassword))
+	},
+	"update-password": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
+		return nil, c.UpdatePassword(ctx, os.Getenv("LITMUS_CHAOS_PASSWORD"), os.Getenv(newPassword))
+	},
+	"update-profile": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.UpdateProfile(ctx, litmus.UpdateProfileRequest{Email: o.email, Name: o.name})
 	},
 	"list-environments": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return c.ListEnvironments(ctx, o.projectID, litmus.ListEnvironmentsRequest{Filter: &litmus.EnvironmentFilter{
@@ -264,7 +313,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.projectID, "project-id", "", "project ID")
 	flags.StringVar(&o.environmentID, "environment-id", "", "environment ID")
 	flags.StringVar(&o.infrastructureID, "infrastructure-id", "", "infrastructure ID")
-	flags.StringVar(&o.username, "username", "", "username to find")
+	flags.StringVar(&o.username, "username", "", "username")
+	flags.StringVar(&o.userID, "user-id", "", "user ID")
+	flags.StringVar(&o.email, "email", "", "email of the user")
+	flags.StringVar(&o.role, "role", "", "role in the project (Owner, Executor or Viewer) or, to create a user, admin or user")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")
 	flags.StringVar(&o.description, "description", "", "description to set or filter by")
 	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD), probe type (httpProbe, cmdProbe, promProbe or k8sProbe) or schedule type (CRON or NON_CRON)")
