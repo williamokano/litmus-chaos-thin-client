@@ -3,12 +3,8 @@
 package litmus
 
 import (
-	"bufio"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
-	"io"
-	"net/http"
 	"regexp"
 	"testing"
 	"time"
@@ -21,13 +17,14 @@ type agent struct {
 	t        *testing.T
 	client   *Client
 	identity map[string]string
-	conn     io.ReadWriteCloser
 	actions  chan agentAction
 }
 
 type agentAction struct {
-	Type     string `json:"requestType"`
-	Manifest string `json:"k8sManifest"`
+	Type      string `json:"requestType"`
+	RequestID string `json:"requestID"`
+	Manifest  string `json:"k8sManifest"`
+	Data      string `json:"externalData"`
 }
 
 // setting returns the first value with a name in a YAML document.
@@ -54,31 +51,19 @@ func connectAgent(t *testing.T, c *Client, projectID string, registration *Infra
 	must(t, err)
 	a.identity["accessKey"] = confirmation.AccessKey
 
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.baseURL+c.graphQLPath, nil)
-	must(t, err)
-	for name, value := range map[string]string{
-		"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "bGl0bXVzbGl0bXVzMTIzNA==",
-	} {
-		request.Header.Set(name, value)
-	}
-	response, err := http.DefaultTransport.RoundTrip(request)
-	must(t, err)
-	if response.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("connect agent: status %d", response.StatusCode)
-	}
-	a.conn = response.Body.(io.ReadWriteCloser)
-	t.Cleanup(func() { _ = a.conn.Close() })
-	go a.listen()
-
-	a.write(`{"type":"connection_init"}`)
-	payload, err := json.Marshal(map[string]any{"type": "start", "id": "1", "payload": map[string]any{
-		"query": `subscription ($request: InfraIdentity!) {
-			infraConnect(request: $request) { action { requestType k8sManifest } }
-		}`,
-		"variables": map[string]any{"request": a.identity},
-	}})
-	must(t, err)
-	a.write(string(payload))
+	go func() {
+		// It ends with the test, which closes the connection.
+		for message, err := range c.subscribe[struct {
+			Action agentAction `json:"action"`
+		}](t.Context(), "infraConnect", `subscription ($request: InfraIdentity!) {
+			infraConnect(request: $request) { action { requestType requestID k8sManifest externalData } }
+		}`, map[string]any{"request": a.identity}) {
+			if err != nil {
+				return
+			}
+			a.actions <- message.Action
+		}
+	}()
 
 	for range 100 {
 		infrastructure, err := c.GetInfrastructure(t.Context(), projectID, registration.ID)
@@ -92,61 +77,34 @@ func connectAgent(t *testing.T, c *Client, projectID string, registration *Infra
 	return nil
 }
 
-// write sends a WebSocket text frame. The protocol wants a mask, and zero is one.
-func (a *agent) write(text string) {
+// next returns the manifest that comes with the next action.
+func (a *agent) next(action string) string {
 	a.t.Helper()
-	frame := []byte{0x81, 0x80 | 126, byte(len(text) >> 8), byte(len(text)), 0, 0, 0, 0}
-	_, err := a.conn.Write(append(frame, text...))
-	must(a.t, err)
+	return a.receive(action).Manifest
 }
 
-func (a *agent) listen() {
-	reader := bufio.NewReader(a.conn)
-	for {
-		var header [2]byte
-		if _, err := io.ReadFull(reader, header[:]); err != nil {
-			return // the test ended
-		}
-		length := uint64(header[1])
-		switch length {
-		case 126:
-			var size uint16
-			_ = binary.Read(reader, binary.BigEndian, &size)
-			length = uint64(size)
-		case 127:
-			_ = binary.Read(reader, binary.BigEndian, &length)
-		}
-		raw := make([]byte, length)
-		if _, err := io.ReadFull(reader, raw); err != nil {
-			return
-		}
-		var message struct {
-			Payload struct {
-				Data struct {
-					InfraConnect struct {
-						Action agentAction `json:"action"`
-					} `json:"infraConnect"`
-				} `json:"data"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(raw, &message) == nil && message.Payload.Data.InfraConnect.Action.Type != "" {
-			a.actions <- message.Payload.Data.InfraConnect.Action
-		}
+// answer replies to a request for something in the cluster.
+func (a *agent) answer(action, mutation, input string, reply map[string]any) {
+	request := a.receive(action)
+	reply["requestID"], reply["infraID"] = request.RequestID, a.identity
+	if _, err := a.client.graphql[string](a.t.Context(), mutation, `mutation ($request: `+input+`!) {
+		`+mutation+`(request: $request)
+	}`, map[string]any{"request": reply}); err != nil {
+		a.t.Error(err)
 	}
 }
 
-// next returns the manifest that comes with the next action.
-func (a *agent) next(action string) string {
+func (a *agent) receive(action string) agentAction {
 	a.t.Helper()
 	select {
 	case got := <-a.actions:
 		if got.Type != action {
 			a.t.Fatalf("agent received %q, want %q", got.Type, action)
 		}
-		return got.Manifest
+		return got
 	case <-time.After(10 * time.Second):
 		a.t.Fatalf("agent did not receive %q", action)
-		return ""
+		return agentAction{}
 	}
 }
 

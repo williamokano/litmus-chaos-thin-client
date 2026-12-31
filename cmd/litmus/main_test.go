@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"io"
@@ -178,6 +179,21 @@ func TestCommands(t *testing.T) {
 		})
 		delete(untested, name)
 	}
+	for name, test := range liveCommands {
+		t.Run(name, func(t *testing.T) {
+			output, request, err := executeLive(t, test.response, append([]string{name}, test.args...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(request, test.request) {
+				t.Errorf("request = %s", request)
+			}
+			if !strings.Contains(output, test.output) {
+				t.Errorf("output = %q", output)
+			}
+		})
+		delete(untested, name)
+	}
 	for name := range untested {
 		t.Errorf("%s is not tested", name)
 	}
@@ -229,5 +245,114 @@ func TestUsageErrors(t *testing.T) {
 	}
 	if _, _, err := execute(t, `{}`, "list-users", "-help"); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("help: got %v", err)
+	}
+}
+
+// liveCommands use a WebSocket.
+var liveCommands = map[string]struct {
+	response string
+	args     []string
+	request  string // a part of it
+	output   string // a part of it
+}{
+	"watch-infrastructures": {`{"getInfraEvents":{"eventName":"Infra Live"}}`, []string{"-project-id", "p"}, `"projectID":"p"`, `"eventName":"Infra Live"`},
+	"list-namespaces":       {`{"getKubeNamespace":{"kubeNamespace":[{"name":"default"}]}}`, []string{"-infrastructure-id", "i"}, `"infraID":"i"`, `"default"`},
+	"list-kubernetes-objects": {
+		`{"getKubeObject":{"kubeObj":{"namespace":"litmus","data":[{"name":"web"}]}}}`,
+		[]string{"-infrastructure-id", "i", "-namespace", "n", "-group", "apps", "-resource", "deployments"},
+		`{"group":"apps","version":"v1","resource":"deployments"}`, `"web"`,
+	},
+	"get-pod-logs": {
+		`{"getPodLog":{"log":"{\"mainLogs\":\"hello\"}"}}`,
+		[]string{
+			"-infrastructure-id", "i", "-run-id", "r", "-pod", "p", "-namespace", "n", "-type", "ChaosEngine",
+			"-fault-pod", "f", "-runner-pod", "u", "-fault-namespace", "m",
+		},
+		`{"infraID":"i","experimentRunID":"r","podName":"p","podNamespace":"n","podType":"ChaosEngine","expPod":"f","runnerPod":"u","chaosNamespace":"m"}`, `"hello"`,
+	},
+}
+
+// indexOf returns the position of v in args, or -1.
+func indexOf(args []string, v string) int {
+	for i, a := range args {
+		if a == v {
+			return i
+		}
+	}
+	return -1
+}
+
+// executeLive runs a command against a server that answers a subscription with a result.
+func executeLive(t *testing.T, response string, args ...string) (output, request string, err error) {
+	t.Helper()
+	var extraEvents []string
+	if i := indexOf(args, "__events__"); i >= 0 {
+		extraEvents, args = args[i+1:], args[:i]
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buffer, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		for range 2 { // the greeting and the subscription
+			header := make([]byte, 2)
+			_, _ = io.ReadFull(buffer, header)
+			size := int(header[1] & 0x7F)
+			if size == 126 {
+				_, _ = io.ReadFull(buffer, header)
+				size = int(header[0])<<8 | int(header[1])
+			}
+			frame := make([]byte, 4+size) // the mask and the payload
+			_, _ = io.ReadFull(buffer, frame)
+			for i := range size {
+				frame[4+i] ^= frame[i%4]
+			}
+			request = string(frame[4:])
+		}
+		var messages []string
+		if response != "" {
+			messages = append(messages, `{"type":"data","payload":{"data":`+response+`}}`)
+		}
+		messages = append(messages, extraEvents...)
+		messages = append(messages, `{"type":"complete"}`)
+		for _, message := range messages {
+			_, _ = conn.Write(append([]byte{0x81, 126, byte(len(message) >> 8), byte(len(message))}, message...))
+		}
+	}))
+	defer server.Close()
+	t.Setenv("LITMUS_CHAOS_HOST", server.URL)
+	t.Setenv("LITMUS_CHAOS_TOKEN", "token")
+	var out strings.Builder
+	err = run(t.Context(), args, &out)
+	return out.String(), request, err
+}
+
+func TestWatchPrintsEveryEvent(t *testing.T) {
+	data := func(name string) string {
+		return `{"type":"data","payload":{"data":{"getInfraEvents":{"eventName":"` + name + `"}}}}`
+	}
+	output, _, err := executeLive(t, "", "watch-infrastructures", "-project-id", "p", "__events__", data("first"), data("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		if !strings.Contains(output, `"eventName":"`+name+`"`) {
+			t.Errorf("event %q missing from output:\n%s", name, output)
+		}
+	}
+}
+
+func TestWatchStops(t *testing.T) {
+	if _, _, err := execute(t, `{"error":"unauthorized"}`, "watch-infrastructures", "-project-id", "p"); err == nil {
+		t.Error("a failure was hidden")
+	}
+	t.Setenv("LITMUS_CHAOS_HOST", "http://localhost:1")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx, []string{"watch-infrastructures", "-project-id", "p"}, io.Discard); err != nil {
+		t.Errorf("after Ctrl+C: got %v", err)
 	}
 }
