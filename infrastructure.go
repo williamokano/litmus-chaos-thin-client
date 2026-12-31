@@ -219,3 +219,23 @@ func (c *Client) ServerVersion(ctx context.Context) (string, error) {
 	}
 	return version.Value, nil
 }
+
+// AgentVersions tells which versions of the agent work with the server.
+type AgentVersions struct {
+	Latest     string   `json:"latestVersion"`
+	Compatible []string `json:"compatibleVersions"`
+}
+
+// GetAgentVersions returns the versions of the agent that work with the server.
+func (c *Client) GetAgentVersions(ctx context.Context, projectID string) (*AgentVersions, error) {
+	if err := require("project ID", projectID); err != nil {
+		return nil, err
+	}
+	versions, err := c.graphql[AgentVersions](ctx, "getVersionDetails", `query ($projectID: ID!) {
+		getVersionDetails(projectID: $projectID) { latestVersion compatibleVersions }
+	}`, map[string]any{"projectID": projectID})
+	if err != nil {
+		return nil, fmt.Errorf("get agent versions: %w", err)
+	}
+	return &versions, nil
+}

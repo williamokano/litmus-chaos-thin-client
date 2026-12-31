@@ -67,6 +67,18 @@ func (c *Client) ListMembers(ctx context.Context, projectID string) ([]Member, e
 	return res.Data, nil
 }
 
+// ListInvitableUsers lists the users who are not members of a project, nor invited to it.
+func (c *Client) ListInvitableUsers(ctx context.Context, projectID string) ([]User, error) {
+	if err := require("project ID", projectID); err != nil {
+		return nil, err
+	}
+	res, err := c.rest[envelope[[]User]](ctx, http.MethodGet, "/auth/invite_users/"+url.PathEscape(projectID), nil)
+	if err != nil {
+		return nil, fmt.Errorf("list users to invite to project %s: %w", projectID, err)
+	}
+	return res.Data, nil
+}
+
 // InviteMember invites a user to a project. The user joins after accepting.
 // Inviting someone who has not accepted yet updates the offered role.
 func (c *Client) InviteMember(ctx context.Context, projectID, userID string, role MemberRole) error {
