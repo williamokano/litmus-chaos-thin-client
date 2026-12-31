@@ -6,7 +6,7 @@ no dependencies outside the standard library.
 It exists for the
 [Litmus Chaos Terraform provider](https://github.com/williamokano/terraform-provider-litmus-chaos),
 which needs project, member and user management without the many dependencies of the
-official tooling. For running experiments and managing infrastructure or probes, see
+official tooling. For running experiments, see
 [litmusctl](https://github.com/litmuschaos/litmusctl) and
 [litmus-go-sdk](https://github.com/litmuschaos/litmus-go-sdk).
 
@@ -63,15 +63,16 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 
 ## What it covers
 
-| Area         | Operations                                                                                                  |
-|--------------|-------------------------------------------------------------------------------------------------------------|
-| Projects     | create, get, list, rename, delete                                                                           |
-| Members      | list, invite, change role, remove; accept, decline and list own invitations; leave                          |
-| Users        | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password |
-| Environments | create, get, list, update, delete                                                                           |
-| Infrastructure | register, get, list, get the manifest of the agent, delete                                                 |
+| Area           | Operations                                                                                                   |
+|----------------|--------------------------------------------------------------------------------------------------------------|
+| Projects       | create, get, list, rename, delete                                                                            |
+| Members        | list, invite, change role, remove; accept, decline and list own invitations; leave                           |
+| Users          | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password |
+| Environments   | create, get, list, update, delete                                                                            |
+| Infrastructure | register, get, list, get the manifest of the agent, delete                                                   |
+| Probes         | create, get, list, update, delete, get the manifest                                                          |
 
-Experiments, probes, hubs and GitOps are not covered.
+Experiments, hubs and GitOps are not covered.
 
 ### Litmus behaviour worth knowing
 
@@ -89,6 +90,8 @@ Experiments, probes, hubs and GitOps are not covered.
 - Agents only find the control plane from its own cluster, unless the
   `CHAOS_GRAPH_QL_ENDPOINT` variable of the GraphQL server has an address they can reach,
   such as `https://litmus.example.com/api`.
+- HTTP probes never return the body, body path or content type of a POST request. Set
+  them again when updating such a probe, or they are lost.
 - Users cannot be deleted, only deactivated, and admins cannot edit their details.
 
 ## Command line
@@ -101,6 +104,13 @@ export LITMUS_CHAOS_TOKEN=... # or LITMUS_CHAOS_USERNAME and LITMUS_CHAOS_PASSWO
 
 go run ./cmd/litmus list-projects
 go run ./cmd/litmus create-environment -project-id "$ID" -name staging -type NON_PROD -tag team-a
+```
+
+Probes are read and written as JSON, so one can be edited and sent back:
+
+```shell
+go run ./cmd/litmus get-probe -project-id "$ID" -name web > probe.json
+go run ./cmd/litmus update-probe -project-id "$ID" -file probe.json
 ```
 
 ## Upgrading from v0.3.0

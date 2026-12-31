@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -31,6 +32,7 @@ type options struct {
 	projectID, environmentID, infrastructureID string
 	username, name, description, kind          string
 	scope, namespace, serviceAccount           string
+	mode, file                                 string
 	tags                                       stringList
 	set                                        map[string]bool
 }
@@ -41,6 +43,21 @@ func changed[T any](o options, name string, value T) *T {
 		return nil
 	}
 	return &value
+}
+
+// readProbe reads what get-probe prints, so that it can be edited and sent back.
+func readProbe(file string) (litmus.ProbeSpec, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return litmus.ProbeSpec{}, err
+	}
+	var probe litmus.Probe
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields() // a typo would drop a setting otherwise
+	if err := decoder.Decode(&probe); err != nil {
+		return litmus.ProbeSpec{}, fmt.Errorf("read probe from %s: %w", file, err)
+	}
+	return probe.ProbeSpec, nil
 }
 
 type command func(context.Context, *litmus.Client, options) (any, error)
@@ -115,6 +132,36 @@ var commands = map[string]command{
 	"delete-infrastructure": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
 		return nil, c.DeleteInfrastructure(ctx, o.projectID, o.infrastructureID)
 	},
+	"list-probes": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		request := litmus.ListProbesRequest{NamePattern: o.name}
+		if o.kind != "" {
+			request.Types = []litmus.ProbeType{litmus.ProbeType(o.kind)}
+		}
+		return c.ListProbes(ctx, o.projectID, request)
+	},
+	"get-probe": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetProbe(ctx, o.projectID, o.name)
+	},
+	"get-probe-manifest": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return c.GetProbeManifest(ctx, o.projectID, o.name, litmus.ProbeMode(o.mode))
+	},
+	"create-probe": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		spec, err := readProbe(o.file)
+		if err != nil {
+			return nil, err
+		}
+		return c.CreateProbe(ctx, o.projectID, spec)
+	},
+	"update-probe": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		spec, err := readProbe(o.file)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.UpdateProbe(ctx, o.projectID, spec)
+	},
+	"delete-probe": func(ctx context.Context, c *litmus.Client, o options) (any, error) {
+		return nil, c.DeleteProbe(ctx, o.projectID, o.name)
+	},
 	"server-version": func(ctx context.Context, c *litmus.Client, _ options) (any, error) {
 		return c.ServerVersion(ctx)
 	},
@@ -154,7 +201,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.StringVar(&o.username, "username", "", "username to find")
 	flags.StringVar(&o.name, "name", "", "name to set or filter by")
 	flags.StringVar(&o.description, "description", "", "description to set or filter by")
-	flags.StringVar(&o.kind, "type", "", "environment type: PROD or NON_PROD")
+	flags.StringVar(&o.kind, "type", "", "environment type (PROD or NON_PROD) or probe type (httpProbe, cmdProbe, promProbe or k8sProbe)")
+	flags.StringVar(&o.mode, "mode", "", "probe mode: SOT, EOT, Edge, Continuous or OnChaos")
+	flags.StringVar(&o.file, "file", "", "JSON file with a probe, as printed by get-probe")
 	flags.StringVar(&o.scope, "scope", "", "infrastructure scope: cluster or namespace")
 	flags.StringVar(&o.namespace, "namespace", "", "namespace to install the agent in")
 	flags.StringVar(&o.serviceAccount, "service-account", "", "service account of the agent")

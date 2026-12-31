@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -27,12 +29,23 @@ func execute(t *testing.T, response string, args ...string) (output, request str
 	return out.String(), request, err
 }
 
+func write(t *testing.T, content string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
 func TestCommands(t *testing.T) {
 	const (
 		data           = `{"data":{"id":"x","projectID":"x"},"userID":"x"}`
 		environment    = `{"data":{"getEnvironment":{},"createEnvironment":{},"listEnvironments":{},"updateEnvironment":"","deleteEnvironment":""}}`
 		infrastructure = `{"data":{"listInfras":{"infras":[{}]},"registerInfra":{},"getInfraManifest":"---","deleteInfra":"","getServerVersion":{"value":"3"}}}`
+		probe          = `{"data":{"listProbes":[{}],"getProbe":{},"getProbeYAML":"{}","addProbe":{},"updateProbe":"","deleteProbe":true}}`
 	)
+	probeFile := write(t, `{"name":"n","type":"cmdProbe","createdAt":1,"kubernetesCMDProperties":{"command":"ls"}}`)
 	for name, test := range map[string]struct {
 		response string
 		args     []string
@@ -68,6 +81,13 @@ func TestCommands(t *testing.T) {
 		"get-infrastructure-manifest": {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, `"infraID":"i"`, false},
 		"delete-infrastructure":       {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, "deleteInfra", true},
 		"server-version":              {infrastructure, nil, "getServerVersion", false},
+
+		"list-probes":        {probe, []string{"-project-id", "p", "-type", "cmdProbe"}, `"filter":{"type":["cmdProbe"]}`, false},
+		"get-probe":          {probe, []string{"-project-id", "p", "-name", "n"}, `"probeName":"n"`, false},
+		"get-probe-manifest": {probe, []string{"-project-id", "p", "-name", "n", "-mode", "EOT"}, `"mode":"EOT"`, false},
+		"create-probe":       {probe, []string{"-project-id", "p", "-file", probeFile}, `"command":"ls"`, false},
+		"update-probe":       {probe, []string{"-project-id", "p", "-file", probeFile}, `"command":"ls"`, true},
+		"delete-probe":       {probe, []string{"-project-id", "p", "-name", "n"}, "deleteProbe", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			output, request, err := execute(t, test.response, append([]string{name}, test.args...)...)
@@ -112,6 +132,8 @@ func TestUsageErrors(t *testing.T) {
 		"extra argument":   {"list-users", "extra"},
 		"invalid host":     {"list-users", "-host", "nowhere"},
 		"missing argument": {"get-project"},
+		"missing file":     {"create-probe", "-project-id", "p", "-file", "nowhere"},
+		"typo in probe":    {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},
 	} {
 		if output, request, err := execute(t, `{}`, args...); err == nil || output != "" || request != "" {
 			t.Errorf("%s: output = %q, request = %q, error = %v", name, output, request, err)
