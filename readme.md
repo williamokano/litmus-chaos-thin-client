@@ -61,19 +61,21 @@ Errors reported by Litmus are `*litmus.APIError`, with the status, code and mess
 
 ## What it covers
 
-| Area           | Operations                                                                                                   |
-|----------------|--------------------------------------------------------------------------------------------------------------|
-| Projects       | create, get, list, rename, delete                                                                            |
-| Members        | list, invite, change role, remove; accept, decline and list own invitations; leave                           |
-| Users          | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password |
-| Environments   | create, get, list, update, delete                                                                            |
-| Infrastructure | register, get, list, get the manifest of the agent, delete                                                   |
+| Area           | Operations                                                                                                                   |
+|----------------|------------------------------------------------------------------------------------------------------------------------------|
+| Projects       | create, get, list, rename, delete                                                                                            |
+| Members        | list, invite, change role, remove; accept, decline and list own invitations; leave                                           |
+| Users          | create, get, find by username, list, deactivate, reactivate, reset password; update own profile and password                 |
+| Environments   | create, get, list, update, delete                                                                                            |
+| Infrastructure | register, get, list, get the manifest of the agent, delete                                                                   |
 | Hubs           | create from git or a zip file, get, list, update, sync, delete; list and get their faults and experiments; create an SSH key |
-| Probes         | create, get, list, update, delete, get the manifest                                                          |
-| Experiments    | create, get, list, update, run, pause and resume a schedule, delete                                          |
-| Runs           | get, find by notify ID, list, stop, delete                                                                   |
+| GitOps         | get, enable, update, disable                                                                                                 |
+| Image registry | get, update                                                                                                                  |
+| Probes         | create, get, list, update, delete, get the manifest                                                                          |
+| Experiments    | create, get, list, update, run, pause and resume a schedule, delete                                                          |
+| Runs           | get, find by notify ID, list, stop, delete                                                                                   |
 
-GitOps is not covered. Compared with
+Compared with
 [litmusctl](https://github.com/litmuschaos/litmusctl), this client can also create and
 update probes, update environments and hubs, pause schedules, and stop, follow and delete runs.
 It does not read YAML manifests, call `kubectl` or keep accounts in a file.
@@ -101,6 +103,12 @@ It does not read YAML manifests, call `kubectl` or keep accounts in a file.
 - Creating a hub reports success even if Litmus cannot clone the repository. Check
   `IsAvailable` afterwards. For hubs from a zip file it is always false.
 - Updating a hub replaces everything, so send the credentials again.
+- GitOps cannot be enabled on Litmus 3.33.0, which fails with "is a directory"
+  ([litmus#5602](https://github.com/litmuschaos/litmus/issues/5602)). The client was
+  tested with 3.28.0, where it works.
+- A project has exactly one image registry, created with it. Litmus has operations to
+  create and delete them, but creating one always fails, even after deleting the other,
+  so this client leaves them out.
 - Creating, updating and running experiments needs an infrastructure whose agent is
   connected.
 - Manifests of experiments are JSON. Convert YAML with `yq -o json`. Keep the

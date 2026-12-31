@@ -42,7 +42,9 @@ func TestCommands(t *testing.T) {
 	t.Setenv("LITMUS_CHAOS_PASSWORD", "old")
 	t.Setenv("LITMUS_CHAOS_NEW_PASSWORD", "new")
 	t.Setenv("LITMUS_CHAOS_GIT_TOKEN", "git-token")
+	t.Setenv("LITMUS_CHAOS_GIT_PASSWORD", "git-password")
 	const (
+		git = `{"data":{"getGitOpsDetails":{},"enableGitOps":true,"updateGitOps":true,"disableGitOps":true,"getImageRegistry":{},"updateImageRegistry":{}}}`
 		hub = `{"data":{"listChaosHub":[{"id":"x","totalFaults":"0","totalExperiments":"0"}],"addChaosHub":{"id":"x"},"addRemoteChaosHub":{"id":"x"},` +
 			`"updateChaosHub":{},"syncChaosHub":"","deleteChaosHub":true,"listChaosFaults":[],"getChaosFault":{"fault":"f"},` +
 			`"listPredefinedExperiments":[],"getPredefinedExperiment":[{}],"generateSSHKey":{}}}`
@@ -97,6 +99,12 @@ func TestCommands(t *testing.T) {
 		"list-predefined-experiments": {hub, []string{"-project-id", "p", "-hub-id", "h"}, `listPredefinedExperiments`, false},
 		"get-predefined-experiment":   {hub, []string{"-project-id", "p", "-hub-id", "h", "-name", "e"}, `"names":["e"]`, false},
 		"generate-ssh-key":            {hub, nil, `generateSSHKey`, false},
+		"get-gitops":                  {git, []string{"-project-id", "p"}, `getGitOpsDetails`, false},
+		"enable-gitops":               {git, []string{"-project-id", "p", "-url", "u", "-branch", "b", "-auth", "BASIC", "-username", "me"}, `"userName":"me","password":"git-password"`, true},
+		"update-gitops":               {git, []string{"-project-id", "p", "-url", "u", "-branch", "b", "-auth", "BASIC", "-username", "me"}, `updateGitOps`, true},
+		"disable-gitops":              {git, []string{"-project-id", "p"}, `disableGitOps`, true},
+		"get-image-registry":          {git, []string{"-project-id", "p"}, `getImageRegistry`, false},
+		"update-image-registry":       {git, []string{"-project-id", "p", "-name", "r", "-repository", "o", "-type", "private", "-secret", "s", "-namespace", "n"}, `"imageRegistryName":"r","imageRepoName":"o","imageRegistryType":"private","secretName":"s","secretNamespace":"n"`, true},
 		"list-environments":           {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
 		"get-environment":             {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
 		"create-environment": {
@@ -184,18 +192,20 @@ func TestGetExperimentRunByNotifyID(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no command":             nil,
-		"unknown command":        {"bogus"},
-		"unknown flag":           {"list-users", "-bogus"},
-		"extra argument":         {"list-users", "extra"},
-		"invalid host":           {"list-users", "-host", "nowhere"},
-		"missing argument":       {"get-project"},
-		"no SSH key file":        {"create-hub", "-auth", "SSH", "-ssh-key-file", "none"},
-		"no SSH key file either": {"update-hub", "-auth", "SSH", "-ssh-key-file", "none"},
-		"no new password":        {"reset-password", "-username", "u"},
-		"missing file":           {"create-probe", "-project-id", "p", "-file", "nowhere"},
-		"missing manifest":       {"create-experiment", "-project-id", "p", "-infrastructure-id", "i", "-file", "nowhere"},
-		"typo in probe":          {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},
+		"no command":                     nil,
+		"unknown command":                {"bogus"},
+		"unknown flag":                   {"list-users", "-bogus"},
+		"extra argument":                 {"list-users", "extra"},
+		"invalid host":                   {"list-users", "-host", "nowhere"},
+		"missing argument":               {"get-project"},
+		"no SSH key file":                {"create-hub", "-auth", "SSH", "-ssh-key-file", "none"},
+		"no SSH key file either":         {"update-hub", "-auth", "SSH", "-ssh-key-file", "none"},
+		"no SSH key file for GitOps":     {"enable-gitops", "-auth", "SSH", "-ssh-key-file", "none"},
+		"no SSH key file for GitOps (2)": {"update-gitops", "-auth", "SSH", "-ssh-key-file", "none"},
+		"no new password":                {"reset-password", "-username", "u"},
+		"missing file":                   {"create-probe", "-project-id", "p", "-file", "nowhere"},
+		"missing manifest":               {"create-experiment", "-project-id", "p", "-infrastructure-id", "i", "-file", "nowhere"},
+		"typo in probe":                  {"update-probe", "-project-id", "p", "-file", write(t, `{"nmae":"n"}`)},
 	} {
 		if output, request, err := execute(t, `{}`, args...); err == nil || output != "" || request != "" {
 			t.Errorf("%s: output = %q, request = %q, error = %v", name, output, request, err)

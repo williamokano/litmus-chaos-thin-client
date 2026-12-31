@@ -77,6 +77,18 @@ services:
       LITMUS_CHAOS_RUNNER_IMAGE: unused
       LITMUS_CHAOS_EXPORTER_IMAGE: unused
 
+  # Only for the GitOps tests.
+  git:
+    image: alpine:3
+    command: sh /git-server.sh
+    init: true
+    volumes:
+      - ./git-server.sh:/git-server.sh:ro
+    healthcheck:
+      test: git ls-remote http://litmus:secret@127.0.0.1/cgi-bin/git/repo.git main
+      interval: 3s
+      retries: 40
+
   proxy:
     image: nginx:alpine
     volumes:
