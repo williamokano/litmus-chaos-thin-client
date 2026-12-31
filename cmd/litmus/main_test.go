@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
@@ -9,17 +10,34 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
+// describe sums up a request: the operation and the variables of a GraphQL document, or
+// the method, path and body of any other request.
+func describe(method, path string, body []byte) string {
+	var document struct {
+		Query     string          `json:"query"`
+		Variables json.RawMessage `json:"variables"`
+	}
+	if json.Unmarshal(body, &document) == nil && document.Query != "" {
+		_, selection, _ := strings.Cut(document.Query, "{")
+		operation := regexp.MustCompile(`\w+`).FindString(selection)
+		return operation + " " + string(document.Variables)
+	}
+	return strings.TrimSpace(method + " " + path + " " + string(body))
+}
+
 // execute runs the program against a server that gives a fixed response, and
-// returns its output with the last request received.
+// returns its output with a description of the requests received.
 func execute(t *testing.T, response string, args ...string) (output, request string, err error) {
 	t.Helper()
+	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		request = r.URL.Path + " " + string(body)
+		requests = append(requests, describe(r.Method, r.URL.String(), body))
 		_, _ = io.WriteString(w, response)
 	}))
 	defer server.Close()
@@ -28,7 +46,7 @@ func execute(t *testing.T, response string, args ...string) (output, request str
 	t.Setenv("LITMUS_CHAOS_TOKEN", "e30.eyJ1aWQiOiJ1MSJ9.signature")
 	var out strings.Builder
 	err = run(t.Context(), args, &out)
-	return out.String(), request, err
+	return out.String(), strings.Join(requests, ", then "), err
 }
 
 func write(t *testing.T, content string) string {
@@ -47,6 +65,7 @@ func TestCommands(t *testing.T) {
 	t.Setenv("LITMUS_CHAOS_GIT_PASSWORD", "git-password")
 	t.Setenv("LITMUS_CHAOS_OLD_TOKEN", "old-token")
 	const (
+		list    = `{"data":[]}`
 		tokens  = `{"accessToken":"t","apiTokens":[],"data":[]}`
 		results = `{"data":{"getExperimentStats":{},"getExperimentRunStats":{},"getInfraStats":{},"getVersionDetails":{},` +
 			`"getProbeReference":{},"getProbesInExperimentRun":[]}}`
@@ -62,116 +81,369 @@ func TestCommands(t *testing.T) {
 			`"updateChaosExperiment":{},"runChaosExperiment":{"notifyID":"n"},"updateCronExperimentState":true,"deleteChaosExperiment":true,` +
 			`"listExperimentRun":{},"getExperimentRun":{},"stopExperimentRuns":true}}`
 	)
-	keyFile := write(t, "key")
-	manifestFile := write(t, `{"metadata":{"name":"exp"}}`)
-	probeFile := write(t, `{"name":"n","type":"cmdProbe","createdAt":1,"kubernetesCMDProperties":{"command":"ls"}}`)
+	t.Chdir(t.TempDir())
+	for name, content := range map[string]string{
+		"key":             "key",
+		"experiment.json": `{"metadata":{"name":"exp"}}`,
+		"probe.json":      `{"name":"n","type":"cmdProbe","createdAt":1,"kubernetesCMDProperties":{"command":"ls"}}`,
+	} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every command gets all the flags it reads, with different values, and the whole
+	// request is compared. A flag or an argument in the wrong place cannot go unnoticed.
 	for name, test := range map[string]struct {
 		response string
-		args     []string
-		request  string // a part of it
+		flags    string
+		request  string
 		silent   bool
 	}{
-		"list-projects":               {data, []string{"-name", "a"}, "/auth/list_projects", false},
-		"get-project":                 {data, []string{"-project-id", "p"}, "/auth/get_project/p", false},
-		"create-project":              {data, []string{"-name", "a", "-tag", "x", "-tag", "y"}, `"tags":["x","y"]`, false},
-		"rename-project":              {data, []string{"-project-id", "p", "-name", "b"}, `"projectName":"b"`, true},
-		"delete-project":              {data, []string{"-project-id", "p"}, "/auth/delete_project/p", true},
-		"list-members":                {`{"data":[]}`, []string{"-project-id", "p"}, "/auth/get_project_members/p/all", false},
-		"list-users":                  {`[]`, nil, "/auth/users", false},
-		"find-user":                   {data, []string{"-username", "u"}, "/auth/get_user/x", false},
-		"invite-member":               {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Viewer"}, `"role":"Viewer"`, true},
-		"update-member-role":          {data, []string{"-project-id", "p", "-user-id", "u", "-role", "Owner"}, `"role":"Owner"`, true},
-		"remove-member":               {data, []string{"-project-id", "p", "-user-id", "u"}, `"userID":"u"`, true},
-		"list-invitations":            {`{"data":[]}`, nil, "/auth/list_invitations", false},
-		"accept-invitation":           {data, []string{"-project-id", "p"}, "/auth/accept_invitation", true},
-		"decline-invitation":          {data, []string{"-project-id", "p"}, "/auth/decline_invitation", true},
-		"leave-project":               {data, []string{"-project-id", "p"}, "/auth/leave_project", true},
-		"get-user":                    {data, []string{"-user-id", "u"}, "/auth/get_user/u", false},
-		"create-user":                 {data, []string{"-username", "u", "-role", "user", "-email", "e"}, `{"username":"u","password":"new","role":"user","email":"e"}`, false},
-		"deactivate-user":             {data, []string{"-username", "u"}, `"isDeactivate":true`, true},
-		"reactivate-user":             {data, []string{"-username", "u"}, `"isDeactivate":false`, true},
-		"reset-password":              {data, []string{"-username", "u"}, `"newPassword":"new"`, true},
-		"update-password":             {data, nil, `"oldPassword":"old"`, true},
-		"update-profile":              {data, []string{"-email", "e"}, `{"email":"e"}`, true},
-		"list-hubs":                   {hub, []string{"-project-id", "p", "-name", "n"}, `"chaosHubName":"n"`, false},
-		"get-hub":                     {hub, []string{"-project-id", "p", "-hub-id", "x"}, `"chaosHubIDs":["x"]`, false},
-		"create-hub":                  {hub, []string{"-project-id", "p", "-name", "n", "-url", "u", "-branch", "b", "-auth", "TOKEN"}, `"authType":"TOKEN","token":"git-token"`, false},
-		"create-remote-hub":           {hub, []string{"-project-id", "p", "-name", "n", "-url", "u"}, `"repoURL":"u"`, false},
-		"update-hub":                  {hub, []string{"-project-id", "p", "-hub-id", "h", "-name", "n", "-url", "u", "-branch", "b", "-auth", "SSH", "-ssh-key-file", keyFile}, `"sshPrivateKey":"key"`, true},
-		"sync-hub":                    {hub, []string{"-project-id", "p", "-hub-id", "h"}, `syncChaosHub`, true},
-		"delete-hub":                  {hub, []string{"-project-id", "p", "-hub-id", "h"}, `deleteChaosHub`, true},
-		"list-faults":                 {hub, []string{"-project-id", "p", "-hub-id", "h"}, `listChaosFaults`, false},
-		"get-fault":                   {hub, []string{"-project-id", "p", "-hub-id", "h", "-category", "c", "-name", "f"}, `{"category":"c","experimentName":"f","hubID":"h"}`, false},
-		"list-predefined-experiments": {hub, []string{"-project-id", "p", "-hub-id", "h"}, `listPredefinedExperiments`, false},
-		"get-predefined-experiment":   {hub, []string{"-project-id", "p", "-hub-id", "h", "-name", "e"}, `"names":["e"]`, false},
-		"generate-ssh-key":            {hub, nil, `generateSSHKey`, false},
-		"get-gitops":                  {git, []string{"-project-id", "p"}, `getGitOpsDetails`, false},
-		"enable-gitops":               {git, []string{"-project-id", "p", "-url", "u", "-branch", "b", "-auth", "BASIC", "-username", "me"}, `"userName":"me","password":"git-password"`, true},
-		"update-gitops":               {git, []string{"-project-id", "p", "-url", "u", "-branch", "b", "-auth", "BASIC", "-username", "me"}, `updateGitOps`, true},
-		"disable-gitops":              {git, []string{"-project-id", "p"}, `disableGitOps`, true},
-		"get-image-registry":          {git, []string{"-project-id", "p"}, `getImageRegistry`, false},
-		"update-image-registry":       {git, []string{"-project-id", "p", "-name", "r", "-repository", "o", "-type", "private", "-secret", "s", "-namespace", "n"}, `"imageRegistryName":"r","imageRepoName":"o","imageRegistryType":"private","secretName":"s","secretNamespace":"n"`, true},
-		"create-token":                {tokens, []string{"-name", "ci", "-days", "7"}, `"days_until_expiration":7,"name":"ci"`, false},
-		"list-tokens":                 {tokens, nil, "/auth/token/u1", false},
-		"delete-token":                {tokens, nil, `"token":"old-token"`, true},
-		"logout":                      {tokens, nil, "/auth/logout", true},
-		"list-invitable-users":        {tokens, []string{"-project-id", "p"}, "/auth/invite_users/p", false},
-		"get-experiment-stats":        {results, []string{"-project-id", "p"}, `getExperimentStats`, false},
-		"get-experiment-run-stats":    {results, []string{"-project-id", "p"}, `getExperimentRunStats`, false},
-		"get-infrastructure-stats":    {results, []string{"-project-id", "p"}, `getInfraStats`, false},
-		"get-agent-versions":          {results, []string{"-project-id", "p"}, `getVersionDetails`, false},
-		"get-probe-history":           {results, []string{"-project-id", "p", "-name", "n"}, `"probeName":"n"`, false},
-		"list-probe-results":          {results, []string{"-project-id", "p", "-run-id", "r", "-fault", "f"}, `{"fault":"f","projectID":"p","runID":"r"}`, false},
-		"list-environments":           {environment, []string{"-project-id", "p", "-type", "PROD"}, `"filter":{"type":"PROD"}`, false},
-		"get-environment":             {environment, []string{"-project-id", "p", "-environment-id", "e"}, `"environmentID":"e"`, false},
+		"list-projects": {
+			data, "-name n",
+			`GET /auth/list_projects?projectName=n`, false,
+		},
+		"get-project": {
+			data, "-project-id p",
+			`GET /auth/get_project/p`, false,
+		},
+		"create-project": {
+			data, "-name n -description d -tag t1 -tag t2",
+			`POST /auth/create_project {"projectName":"n","description":"d","tags":["t1","t2"]}`, false,
+		},
+		"rename-project": {
+			data, "-project-id p -name n",
+			`POST /auth/update_project_name {"projectID":"p","projectName":"n"}`, true,
+		},
+		"delete-project": {
+			data, "-project-id p",
+			`POST /auth/delete_project/p`, true,
+		},
+
+		"list-members": {
+			list, "-project-id p",
+			`GET /auth/get_project_members/p/all`, false,
+		},
+		"invite-member": {
+			data, "-project-id p -user-id u -role Viewer",
+			`POST /auth/send_invitation {"projectID":"p","userID":"u","role":"Viewer"}`, true,
+		},
+		"update-member-role": {
+			data, "-project-id p -user-id u -role Owner",
+			`POST /auth/update_member_role {"projectID":"p","userID":"u","role":"Owner"}`, true,
+		},
+		"remove-member": {
+			data, "-project-id p -user-id u",
+			`POST /auth/remove_invitation {"projectID":"p","userID":"u"}`, true,
+		},
+		"list-invitations": {
+			list, "",
+			`GET /auth/list_invitations_with_filters/Pending`, false,
+		},
+		"accept-invitation": {
+			data, "-project-id p",
+			`POST /auth/accept_invitation {"projectID":"p"}`, true,
+		},
+		"decline-invitation": {
+			data, "-project-id p",
+			`POST /auth/decline_invitation {"projectID":"p"}`, true,
+		},
+		"leave-project": {
+			data, "-project-id p",
+			`GET /auth/get_project_role/p, then POST /auth/leave_project {"projectID":"p"}`, true,
+		},
+		"list-invitable-users": {
+			list, "-project-id p",
+			`GET /auth/invite_users/p`, false,
+		},
+
+		"list-users": {
+			`[]`, "",
+			`GET /auth/users`, false,
+		},
+		"find-user": {
+			data, "-username u",
+			`GET /auth/get_user_with_project/u, then GET /auth/get_user/x`, false,
+		},
+		"get-user": {
+			data, "-user-id u",
+			`GET /auth/get_user/u`, false,
+		},
+		"create-user": {
+			data, "-username u -role user -email e -name n",
+			`POST /auth/create_user {"username":"u","password":"new","role":"user","email":"e","name":"n"}`, false,
+		},
+		"deactivate-user": {
+			data, "-username u",
+			`POST /auth/update/state {"isDeactivate":true,"username":"u"}`, true,
+		},
+		"reactivate-user": {
+			data, "-username u",
+			`POST /auth/update/state {"isDeactivate":false,"username":"u"}`, true,
+		},
+		"reset-password": {
+			data, "-username u",
+			`POST /auth/reset/password {"newPassword":"new","username":"u"}`, true,
+		},
+		"update-password": {
+			data, "",
+			`POST /auth/update/password {"newPassword":"new","oldPassword":"old"}`, true,
+		},
+		"update-profile": {
+			data, "-email e -name n",
+			`POST /auth/update/details {"email":"e","name":"n"}`, true,
+		},
+
+		"list-hubs": {
+			hub, "-project-id p -name n -description d -tag t1 -tag t2",
+			`listChaosHub {"projectID":"p","request":{"filter":{"chaosHubName":"n","description":"d","tags":["t1","t2"]}}}`, false,
+		},
+		"get-hub": {
+			hub, "-project-id p -hub-id x",
+			`listChaosHub {"projectID":"p","request":{"chaosHubIDs":["x"]}}`, false,
+		},
+		"create-hub": {
+			hub, "-project-id p -name n -description d -tag t1 -tag t2 -url u -branch b -auth TOKEN",
+			`addChaosHub {"projectID":"p","request":{"name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","repoBranch":"b","authType":"TOKEN","token":"git-token","password":"git-password","isPrivate":true,"remoteHub":""}}`, false,
+		},
+		"create-remote-hub": {
+			hub, "-project-id p -name n -description d -tag t1 -tag t2 -url u",
+			`addRemoteChaosHub {"projectID":"p","request":{"name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","remoteHub":""}}`, false,
+		},
+		"update-hub": {
+			hub, "-project-id p -hub-id h -name n -description d -tag t1 -tag t2 -url u -branch b -auth SSH -ssh-key-file key",
+			`updateChaosHub {"projectID":"p","request":{"id":"h","name":"n","description":"d","tags":["t1","t2"],"repoURL":"u","repoBranch":"b","authType":"SSH","token":"git-token","password":"git-password","sshPrivateKey":"key","isPrivate":true,"remoteHub":""}}`, true,
+		},
+		"sync-hub": {
+			hub, "-project-id p -hub-id h",
+			`syncChaosHub {"hubID":"h","projectID":"p"}`, true,
+		},
+		"delete-hub": {
+			hub, "-project-id p -hub-id h",
+			`deleteChaosHub {"hubID":"h","projectID":"p"}`, true,
+		},
+		"list-faults": {
+			hub, "-project-id p -hub-id h",
+			`listChaosFaults {"hubID":"h","projectID":"p"}`, false,
+		},
+		"get-fault": {
+			hub, "-project-id p -hub-id h -category c -name n",
+			`getChaosFault {"projectID":"p","request":{"category":"c","experimentName":"n","hubID":"h"}}`, false,
+		},
+		"list-predefined-experiments": {
+			hub, "-project-id p -hub-id h",
+			`listPredefinedExperiments {"hubID":"h","projectID":"p"}`, false,
+		},
+		"get-predefined-experiment": {
+			hub, "-project-id p -hub-id h -name n",
+			`getPredefinedExperiment {"hubID":"h","names":["n"],"projectID":"p"}`, false,
+		},
+		"generate-ssh-key": {
+			hub, "",
+			`generateSSHKey null`, false,
+		},
+
+		"get-gitops": {
+			git, "-project-id p",
+			`getGitOpsDetails {"projectID":"p"}`, false,
+		},
+		"enable-gitops": {
+			git, "-project-id p -url u -branch b -auth BASIC -username me",
+			`enableGitOps {"configurations":{"repoURL":"u","branch":"b","authType":"BASIC","token":"git-token","userName":"me","password":"git-password"},"projectID":"p"}`, true,
+		},
+		"update-gitops": {
+			git, "-project-id p -url u -branch b -auth BASIC -username me",
+			`updateGitOps {"configurations":{"repoURL":"u","branch":"b","authType":"BASIC","token":"git-token","userName":"me","password":"git-password"},"projectID":"p"}`, true,
+		},
+		"disable-gitops": {
+			git, "-project-id p",
+			`disableGitOps {"projectID":"p"}`, true,
+		},
+
+		"get-image-registry": {
+			git, "-project-id p",
+			`getImageRegistry {"projectID":"p"}`, false,
+		},
+		"update-image-registry": {
+			git, "-project-id p -name n -repository r -type private -secret s -namespace ns",
+			`getImageRegistry {"projectID":"p"}, then updateImageRegistry {"id":"","info":{"imageRegistryName":"n","imageRepoName":"r","imageRegistryType":"private","secretName":"s","secretNamespace":"ns","isDefault":false,"enableRegistry":true},"projectID":"p"}`, true,
+		},
+
+		"create-token": {
+			tokens, "-name n -days 7",
+			`POST /auth/create_token {"days_until_expiration":7,"name":"n","user_id":"u1"}`, false,
+		},
+		"list-tokens": {
+			tokens, "",
+			`GET /auth/token/u1`, false,
+		},
+		"delete-token": {
+			tokens, "",
+			`POST /auth/remove_token {"token":"old-token","userID":"u1"}`, true,
+		},
+		"logout": {
+			tokens, "",
+			`POST /auth/logout`, true,
+		},
+
+		"get-experiment-stats": {
+			results, "-project-id p",
+			`getExperimentStats {"projectID":"p"}`, false,
+		},
+		"get-experiment-run-stats": {
+			results, "-project-id p",
+			`getExperimentRunStats {"projectID":"p"}`, false,
+		},
+		"get-infrastructure-stats": {
+			results, "-project-id p",
+			`getInfraStats {"projectID":"p"}`, false,
+		},
+
+		"get-probe-history": {
+			results, "-project-id p -name n",
+			`getProbeReference {"probeName":"n","projectID":"p"}`, false,
+		},
+		"list-probe-results": {
+			results, "-project-id p -run-id r -fault f",
+			`getProbesInExperimentRun {"fault":"f","projectID":"p","runID":"r"}`, false,
+		},
+
+		"list-environments": {
+			environment, "-project-id p -name n -description d -tag t1 -tag t2 -type PROD",
+			`listEnvironments {"projectID":"p","request":{"filter":{"name":"n","description":"d","type":"PROD","tags":["t1","t2"]}}}`, false,
+		},
+		"get-environment": {
+			environment, "-project-id p -environment-id e",
+			`getEnvironment {"environmentID":"e","projectID":"p"}`, false,
+		},
 		"create-environment": {
-			environment, []string{"-project-id", "p", "-name", "a b", "-type", "PROD"}, `"environmentID":"a_b"`, false,
+			environment, "-project-id p -environment-id e -name n -description d -tag t1 -tag t2 -type PROD",
+			`createEnvironment {"projectID":"p","request":{"environmentID":"e","name":"n","type":"PROD","description":"d","tags":["t1","t2"]}}`, false,
 		},
-		// Only the flags that were given may be sent, even when empty.
 		"update-environment": {
-			environment, []string{"-project-id", "p", "-environment-id", "e", "-description", ""},
-			`"request":{"environmentID":"e","description":""}`, true,
+			environment, "-project-id p -environment-id e -name n -description d -tag t1 -tag t2 -type PROD",
+			`updateEnvironment {"projectID":"p","request":{"environmentID":"e","name":"n","type":"PROD","description":"d","tags":["t1","t2"]}}`, true,
 		},
-		"delete-environment": {environment, []string{"-project-id", "p", "-environment-id", "e"}, "deleteEnvironment", true},
+		"delete-environment": {
+			environment, "-project-id p -environment-id e",
+			`deleteEnvironment {"environmentID":"e","projectID":"p"}`, true,
+		},
 
-		"list-infrastructures": {infrastructure, []string{"-project-id", "p", "-scope", "cluster"}, `"filter":{"infraScope":"cluster"}`, false},
-		"get-infrastructure":   {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, `"infraIDs":["i"]`, false},
+		"list-infrastructures": {
+			infrastructure, "-project-id p -name n -description d -tag t1 -tag t2 -scope cluster",
+			`listInfras {"projectID":"p","request":{"filter":{"name":"n","description":"d","infraScope":"cluster","tags":["t1","t2"]}}}`, false,
+		},
+		"get-infrastructure": {
+			infrastructure, "-project-id p -infrastructure-id i",
+			`listInfras {"projectID":"p","request":{"infraIDs":["i"]}}`, false,
+		},
 		"register-infrastructure": {
-			infrastructure, []string{"-project-id", "p", "-environment-id", "e", "-name", "n", "-scope", "namespace", "-namespace", "ns"},
-			`"infraNamespace":"ns"`, false,
+			infrastructure, "-project-id p -environment-id e -name n -description d -tag t1 -tag t2 -scope namespace -namespace ns -service-account sa",
+			`registerInfra {"projectID":"p","request":{"name":"n","environmentID":"e","infraScope":"namespace","description":"d","tags":["t1","t2"],"platformName":"Others","infraNamespace":"ns","infraNsExists":false,"serviceAccount":"sa","infraSaExists":false,"skipSsl":false,"infrastructureType":"Kubernetes"}}`, false,
 		},
-		"get-infrastructure-manifest": {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, `"infraID":"i"`, false},
-		"delete-infrastructure":       {infrastructure, []string{"-project-id", "p", "-infrastructure-id", "i"}, "deleteInfra", true},
-		"server-version":              {infrastructure, nil, "getServerVersion", false},
+		"get-infrastructure-manifest": {
+			infrastructure, "-project-id p -infrastructure-id i",
+			`getInfraManifest {"infraID":"i","projectID":"p"}`, false,
+		},
+		"delete-infrastructure": {
+			infrastructure, "-project-id p -infrastructure-id i",
+			`deleteInfra {"infraID":"i","projectID":"p"}`, true,
+		},
+		"get-agent-versions": {
+			results, "-project-id p",
+			`getVersionDetails {"projectID":"p"}`, false,
+		},
+		"server-version": {
+			infrastructure, "",
+			`getServerVersion null`, false,
+		},
 
-		"list-probes":        {probe, []string{"-project-id", "p", "-type", "cmdProbe"}, `"filter":{"type":["cmdProbe"]}`, false},
-		"get-probe":          {probe, []string{"-project-id", "p", "-name", "n"}, `"probeName":"n"`, false},
-		"get-probe-manifest": {probe, []string{"-project-id", "p", "-name", "n", "-mode", "EOT"}, `"mode":"EOT"`, false},
-		"create-probe":       {probe, []string{"-project-id", "p", "-file", probeFile}, `"command":"ls"`, false},
-		"update-probe":       {probe, []string{"-project-id", "p", "-file", probeFile}, `"command":"ls"`, true},
-		"delete-probe":       {probe, []string{"-project-id", "p", "-name", "n"}, "deleteProbe", true},
+		"list-probes": {
+			probe, "-project-id p -name n -type cmdProbe",
+			`listProbes {"filter":{"name":"n","type":["cmdProbe"]},"names":null,"projectID":"p"}`, false,
+		},
+		"get-probe": {
+			probe, "-project-id p -name n",
+			`getProbe {"probeName":"n","projectID":"p"}`, false,
+		},
+		"get-probe-manifest": {
+			probe, "-project-id p -name n -mode EOT",
+			`getProbeYAML {"projectID":"p","request":{"mode":"EOT","probeName":"n"}}`, false,
+		},
+		"create-probe": {
+			probe, "-project-id p -file probe.json",
+			`addProbe {"projectID":"p","request":{"name":"n","description":"","kubernetesCMDProperties":{"probeTimeout":"","interval":"","stopOnFailure":false,"command":"ls","comparator":{"type":"","criteria":"","value":""}},"type":"cmdProbe","infrastructureType":"Kubernetes"}}`, false,
+		},
+		"update-probe": {
+			probe, "-project-id p -file probe.json",
+			`updateProbe {"projectID":"p","request":{"name":"n","description":"","kubernetesCMDProperties":{"probeTimeout":"","interval":"","stopOnFailure":false,"command":"ls","comparator":{"type":"","criteria":"","value":""}},"type":"cmdProbe","infrastructureType":"Kubernetes"}}`, true,
+		},
+		"delete-probe": {
+			probe, "-project-id p -name n",
+			`deleteProbe {"probeName":"n","projectID":"p"}`, true,
+		},
 
-		"list-experiments":      {experiment, []string{"-project-id", "p", "-type", "CRON"}, `"filter":{"scheduleType":"CRON"}`, false},
-		"get-experiment":        {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"experimentID":"x"`, false},
-		"create-experiment":     {experiment, []string{"-project-id", "p", "-infrastructure-id", "i", "-file", manifestFile}, `"experimentName":"exp"`, false},
-		"update-experiment":     {experiment, []string{"-project-id", "p", "-experiment-id", "x", "-infrastructure-id", "i", "-file", manifestFile}, `"experimentID":"x"`, true},
-		"run-experiment":        {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, "runChaosExperiment", false},
-		"pause-experiment":      {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"disable":true`, true},
-		"resume-experiment":     {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"disable":false`, true},
-		"delete-experiment":     {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `{"experimentID":"x","projectID":"p"}`, true},
-		"list-experiment-runs":  {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, `"experimentIDs":["x"]`, false},
-		"get-experiment-run":    {experiment, []string{"-project-id", "p", "-run-id", "r"}, `"runID":"r"`, false},
-		"stop-experiment-run":   {experiment, []string{"-project-id", "p", "-experiment-id", "x", "-run-id", "r"}, `"runID":"r"`, true},
-		"stop-experiment-runs":  {experiment, []string{"-project-id", "p", "-experiment-id", "x"}, "stopExperimentRuns", true},
-		"delete-experiment-run": {experiment, []string{"-project-id", "p", "-experiment-id", "x", "-run-id", "r"}, `"runID":"r"`, true},
+		"list-experiments": {
+			experiment, "-project-id p -name n -infrastructure-id i -type CRON",
+			`listExperiment {"projectID":"p","request":{"filter":{"experimentName":"n","infraID":"i","scheduleType":"CRON"}}}`, false,
+		},
+		"get-experiment": {
+			experiment, "-project-id p -experiment-id x",
+			`getExperiment {"experimentID":"x","projectID":"p"}`, false,
+		},
+		"create-experiment": {
+			experiment, "-project-id p -infrastructure-id i -description d -tag t1 -tag t2 -file experiment.json",
+			`createChaosExperiment {"projectID":"p","request":{"infraID":"i","experimentName":"exp","experimentDescription":"d","tags":["t1","t2"],"experimentManifest":"{\"metadata\":{\"name\":\"exp\"}}","cronSyntax":"","weightages":[],"isCustomExperiment":true}}`, false,
+		},
+		"update-experiment": {
+			experiment, "-project-id p -experiment-id x -infrastructure-id i -description d -tag t1 -tag t2 -file experiment.json",
+			`updateChaosExperiment {"projectID":"p","request":{"experimentID":"x","infraID":"i","experimentName":"exp","experimentDescription":"d","tags":["t1","t2"],"experimentManifest":"{\"metadata\":{\"name\":\"exp\"}}","cronSyntax":"","weightages":[],"isCustomExperiment":true}}`, true,
+		},
+		"run-experiment": {
+			experiment, "-project-id p -experiment-id x",
+			`runChaosExperiment {"experimentID":"x","projectID":"p"}`, false,
+		},
+		"pause-experiment": {
+			experiment, "-project-id p -experiment-id x",
+			`getExperiment {"experimentID":"x","projectID":"p"}, then updateCronExperimentState {"disable":true,"experimentID":"x","projectID":"p"}`, true,
+		},
+		"resume-experiment": {
+			experiment, "-project-id p -experiment-id x",
+			`getExperiment {"experimentID":"x","projectID":"p"}, then updateCronExperimentState {"disable":false,"experimentID":"x","projectID":"p"}`, true,
+		},
+		"delete-experiment": {
+			experiment, "-project-id p -experiment-id x",
+			`deleteChaosExperiment {"experimentID":"x","projectID":"p"}`, true,
+		},
+
+		"list-experiment-runs": {
+			experiment, "-project-id p -name n -infrastructure-id i -experiment-id x",
+			`listExperimentRun {"projectID":"p","request":{"experimentIDs":["x"],"filter":{"experimentName":"n","infraID":"i"}}}`, false,
+		},
+		"get-experiment-run": {
+			experiment, "-project-id p -run-id r",
+			`getExperimentRun {"projectID":"p","runID":"r"}`, false,
+		},
+		"stop-experiment-run": {
+			experiment, "-project-id p -experiment-id x -run-id r",
+			`stopExperimentRuns {"experimentID":"x","projectID":"p","runID":"r"}`, true,
+		},
+		"stop-experiment-runs": {
+			experiment, "-project-id p -experiment-id x",
+			`stopExperimentRuns {"experimentID":"x","projectID":"p"}`, true,
+		},
+		"delete-experiment-run": {
+			experiment, "-project-id p -experiment-id x -run-id r",
+			`deleteChaosExperiment {"experimentID":"x","projectID":"p","runID":"r"}`, true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			output, request, err := execute(t, test.response, append([]string{name}, test.args...)...)
+			output, request, err := execute(t, test.response, append([]string{name}, strings.Fields(test.flags)...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(request, test.request) {
-				t.Errorf("request = %s", request)
+			if request != test.request {
+				t.Errorf("request = %s\nwant      %s", request, test.request)
 			}
 			if (output == "") != test.silent {
 				t.Errorf("output = %q", output)
@@ -181,12 +453,12 @@ func TestCommands(t *testing.T) {
 	}
 	for name, test := range liveCommands {
 		t.Run(name, func(t *testing.T) {
-			output, request, err := executeLive(t, test.response, append([]string{name}, test.args...)...)
+			output, request, err := executeLive(t, test.response, append([]string{name}, strings.Fields(test.flags)...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(request, test.request) {
-				t.Errorf("request = %s", request)
+			if request != test.request {
+				t.Errorf("request = %s\nwant      %s", request, test.request)
 			}
 			if !strings.Contains(output, test.output) {
 				t.Errorf("output = %q", output)
@@ -222,6 +494,66 @@ func TestGetExperimentRunByNotifyID(t *testing.T) {
 	}
 }
 
+func TestUpdateEnvironmentSendsOnlyGivenFlags(t *testing.T) {
+	for given, want := range map[string]string{
+		"-name=":        `{"environmentID":"e","name":""}`,
+		"-type=":        `{"environmentID":"e","type":""}`,
+		"-description=": `{"environmentID":"e","description":""}`,
+	} {
+		_, request, err := execute(t, `{"data":{"updateEnvironment":""}}`, "update-environment", "-project-id", "p", "-environment-id", "e", given)
+		if err != nil || !strings.Contains(request, `"request":`+want) {
+			t.Errorf("%s: request = %s, error = %v", given, request, err)
+		}
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	_, request, err := execute(t, `{"accessToken":"t"}`, "create-token", "-name", "n")
+	if err != nil || !strings.Contains(request, `"days_until_expiration":30`) {
+		t.Errorf("create-token: request = %s, error = %v", request, err)
+	}
+	_, request, err = executeLive(t, `{"getKubeObject":{"kubeObj":{"namespace":"n","data":[]}}}`,
+		"list-kubernetes-objects", "-infrastructure-id", "i", "-namespace", "n", "-resource", "pods")
+	if err != nil || !strings.Contains(request, `"version":"v1"`) {
+		t.Errorf("list-kubernetes-objects: request = %s, error = %v", request, err)
+	}
+}
+
+func TestConnection(t *testing.T) {
+	var login, authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/login" {
+			body, _ := io.ReadAll(r.Body)
+			login = string(body)
+			_, _ = io.WriteString(w, `{"accessToken":"session"}`)
+			return
+		}
+		authorization = r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+
+	t.Setenv("LITMUS_CHAOS_USERNAME", "me")
+	t.Setenv("LITMUS_CHAOS_PASSWORD", "secret")
+	for _, test := range []struct {
+		name, hostVariable, tokenVariable string
+		flags                             []string
+		login, authorization              string
+	}{
+		{"flags win", "http://localhost:1", "variable", []string{"-host", server.URL, "-token", "flag"}, "", "Bearer flag"},
+		{"variables", server.URL, "variable", nil, "", "Bearer variable"},
+		{"password", server.URL, "", nil, `{"password":"secret","username":"me"}`, "Bearer session"},
+	} {
+		login, authorization = "", ""
+		t.Setenv("LITMUS_CHAOS_HOST", test.hostVariable)
+		t.Setenv("LITMUS_CHAOS_TOKEN", test.tokenVariable)
+		err := run(t.Context(), append([]string{"list-users"}, test.flags...), io.Discard)
+		if err != nil || login != test.login || authorization != test.authorization {
+			t.Errorf("%s: login = %s, authorization = %q, error = %v", test.name, login, authorization, err)
+		}
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no command":                     nil,
@@ -251,24 +583,29 @@ func TestUsageErrors(t *testing.T) {
 // liveCommands use a WebSocket.
 var liveCommands = map[string]struct {
 	response string
-	args     []string
-	request  string // a part of it
+	flags    string
+	request  string
 	output   string // a part of it
 }{
-	"watch-infrastructures": {`{"getInfraEvents":{"eventName":"Infra Live"}}`, []string{"-project-id", "p"}, `"projectID":"p"`, `"eventName":"Infra Live"`},
-	"list-namespaces":       {`{"getKubeNamespace":{"kubeNamespace":[{"name":"default"}]}}`, []string{"-infrastructure-id", "i"}, `"infraID":"i"`, `"default"`},
+	"watch-infrastructures": {
+		`{"getInfraEvents":{"eventName":"Infra Live"}}`,
+		"-project-id p",
+		`getInfraEvents {"projectID":"p"}`, `"eventName":"Infra Live"`,
+	},
+	"list-namespaces": {
+		`{"getKubeNamespace":{"kubeNamespace":[{"name":"default"}]}}`,
+		"-infrastructure-id i",
+		`getKubeNamespace {"request":{"infraID":"i"}}`, `"default"`,
+	},
 	"list-kubernetes-objects": {
 		`{"getKubeObject":{"kubeObj":{"namespace":"litmus","data":[{"name":"web"}]}}}`,
-		[]string{"-infrastructure-id", "i", "-namespace", "n", "-group", "apps", "-resource", "deployments"},
-		`{"group":"apps","version":"v1","resource":"deployments"}`, `"web"`,
+		"-infrastructure-id i -namespace ns -group apps -version v2 -resource deployments",
+		`getKubeObject {"request":{"infraID":"i","kubeObjRequest":{"group":"apps","version":"v2","resource":"deployments"},"namespace":"ns","objectType":"kubeobject"}}`, `"web"`,
 	},
 	"get-pod-logs": {
 		`{"getPodLog":{"log":"{\"mainLogs\":\"hello\"}"}}`,
-		[]string{
-			"-infrastructure-id", "i", "-run-id", "r", "-pod", "p", "-namespace", "n", "-type", "ChaosEngine",
-			"-fault-pod", "f", "-runner-pod", "u", "-fault-namespace", "m",
-		},
-		`{"infraID":"i","experimentRunID":"r","podName":"p","podNamespace":"n","podType":"ChaosEngine","expPod":"f","runnerPod":"u","chaosNamespace":"m"}`, `"hello"`,
+		"-infrastructure-id i -run-id r -pod pod -namespace ns -type ChaosEngine -fault-pod fp -runner-pod rp -fault-namespace fns",
+		`getPodLog {"request":{"infraID":"i","experimentRunID":"r","podName":"pod","podNamespace":"ns","podType":"ChaosEngine","expPod":"fp","runnerPod":"rp","chaosNamespace":"fns"}}`, `"hello"`,
 	},
 }
 
@@ -310,7 +647,11 @@ func executeLive(t *testing.T, response string, args ...string) (output, request
 			for i := range size {
 				frame[4+i] ^= frame[i%4]
 			}
-			request = string(frame[4:])
+			var message struct{ Payload json.RawMessage }
+			if err := json.Unmarshal(frame[4:], &message); err != nil {
+				t.Error(err)
+			}
+			request = describe("", "", message.Payload)
 		}
 		var messages []string
 		if response != "" {
