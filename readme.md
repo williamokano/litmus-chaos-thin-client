@@ -176,6 +176,9 @@ go run ./cmd/litmus get-experiment-run -project-id "$ID" -notify-id "$NOTIFY_ID"
 Every import changes to `github.com/williamokano/litmus-chaos-thin-client`, package
 `litmus`, and every call takes a `context.Context` first.
 
+It needs Go 1.27, up from 1.21. The programs in `cmd`, such as `cmd/fetch-users`, are now
+commands of [`cmd/litmus`](#command-line), such as `list-users`.
+
 | v0.3.0                                            | Now                                                   |
 |---------------------------------------------------|-------------------------------------------------------|
 | `client.NewClientFromCredentials(host, creds)`    | `litmus.New(ctx, host, creds)`                        |
